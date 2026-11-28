@@ -1,0 +1,27 @@
+# Packages the addon and uploads it to CurseForge whenever a version tag is pushed
+# (for example: git tag -a v1.0.1 -m "1.0.1" && git push --tags).
+# Free: GitHub Actions costs nothing for public repositories.
+name: Package and release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write  # lets the packager attach the zip to a GitHub release too
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      CF_API_KEY: ${{ secrets.CF_API_KEY }}       # your CurseForge API token (add it as a repository secret)
+      GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}   # provided by GitHub automatically
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Package and upload
+        uses: BigWigsMods/packager@v2

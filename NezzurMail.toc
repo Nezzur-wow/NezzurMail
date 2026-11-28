@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: |cff3fc7ebNezzur's|r Mail
+## Notes: Alt list beside the Send Mail tab, automatic subjects, and a mailbox / auction house summary in chat.
+## Author: Nezzur
+## Version: @project-version@
+## Category: Nezzur
+## IconTexture: Interface\Icons\INV_Letter_15
+## SavedVariables: NezzurMailDB
+
+NezzurMail.lua

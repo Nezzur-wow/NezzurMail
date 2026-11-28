@@ -1,0 +1,1578 @@
+-- Nezzur's Mail: alt list beside the Send Mail tab, automatic subjects,
+-- and a mailbox / auction house summary in chat.
+-- Nezzur's Mail (c) 2026 Nezzur. MIT licence (see LICENSE).
+-- Taint-safe by design:
+-- no changes to Blizzard frames, our panel is positioned by screen
+-- coordinates, own menu (no Blizzard dropdowns), no GameTooltip writes.
+
+local ADDON = ...
+local DB
+local myName, myRealm, myKey, myFaction
+local floor, max, min = math.floor, math.max, math.min
+local PREFIX = "|cff3fc7ebNezzur's Mail|r"
+
+local function Print(msg) print(PREFIX .. ": " .. msg) end
+local Report -- defined with the tracking code; declared here so the UI code can use it
+local OpenOptions, OptionsRefresh -- the options window, defined near the end
+
+---------------------------------------------------------------------------
+-- Helpers
+---------------------------------------------------------------------------
+local function Coins(c, chat)
+  c = floor(c or 0)
+  if chat and GetCoinTextureString and c > 0 then return GetCoinTextureString(c) end
+  local g, s, cp = floor(c / 10000), floor(c / 100) % 100, c % 100
+  local t = {}
+  if g > 0 then t[#t + 1] = g .. "g" end
+  if s > 0 then t[#t + 1] = s .. "s" end
+  if cp > 0 or #t == 0 then t[#t + 1] = cp .. "c" end
+  return table.concat(t, " ")
+end
+
+local function Realm()
+  local r = GetNormalizedRealmName and GetNormalizedRealmName()
+  if not r or r == "" then r = (GetRealmName() or ""):gsub("[%s%-]", "") end
+  return r
+end
+
+-- WoW: Forever names are "First Surname", unique across the region; the game's unit
+-- functions return the surname where the realm normally goes (as Olympus documents).
+-- Mail goes to the plain full name; other realms (normal WoW) get Name-Realm.
+-- Favourites that aren't alts ("Others") are stored as DB.others["o:first surname"].
+local function Trim(s) return (s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
+local function OtherKey(name) return "o:" .. Trim(name):lower() end
+local function IsOther(k) return type(k) == "string" and k:sub(1, 2) == "o:" end
+
+local function ToName(k)
+  if IsOther(k) then
+    local o = DB.others[k]
+    return o and o.full or k:sub(3)
+  end
+  local c = DB.chars[k]
+  if not c then return k end
+  local full = c.full or c.name
+  if c.surname or not c.realm or c.realm == "" or c.realm == myRealm then return full end
+  return full .. "-" .. c.realm
+end
+
+-- Player names compared loosely: "First Surname", "First-Surname" and
+-- "First Surname-Realm" all become "first surname".
+local function Norm(name)
+  if type(name) ~= "string" or (issecretvalue and issecretvalue(name)) then return "" end
+  local n = Trim(name)
+  if n:find(" ") then
+    n = n:gsub("%-[^%-%s]+$", "")
+  else
+    n = n:gsub("%-", " ")
+  end
+  return n:lower()
+end
+
+-- Class (and properly written name) for a player: alts, then Others, then players we've seen.
+local function ClassOf(name)
+  local n = Norm(name)
+  if n == "" then return end
+  for k, c in pairs(DB.chars) do
+    if Norm(c.full or c.name) == n or Norm(k) == n then return c.class, c.full or c.name end
+  end
+  local o = DB.others["o:" .. n] or DB.others[OtherKey(name)]
+  if o and o.class then return o.class, o.full end
+  local seenP = DB.seen and DB.seen[n]
+  if seenP then return seenP.class, seenP.name end
+  if o then return nil, o.full end
+end
+
+local UNKNOWN_HEX = "ff9d9d9d"
+local function ColourName(name)
+  local class, proper = ClassOf(name)
+  local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+  local hex = UNKNOWN_HEX
+  if c then
+    hex = c.colorStr or ("ff%02x%02x%02x"):format(floor(c.r * 255 + 0.5), floor(c.g * 255 + 0.5), floor(c.b * 255 + 0.5))
+  end
+  return "|c" .. hex .. (proper or name) .. "|r"
+end
+
+-- Colour the player name inside a summary label ("From X", "To X (COD 5g)", "COD paid to X").
+local LABEL_PATTERNS = {
+  "^(From )(.+)()$",
+  "^(COD paid to )(.+)()$",
+  "^(To )(.-)( %(COD .-%))$",
+  "^(To )(.+)()$",
+}
+local function ColourLabel(label)
+  for _, p in ipairs(LABEL_PATTERNS) do
+    local a, name, rest = label:match(p)
+    if a then
+      if type(rest) ~= "string" then rest = "" end
+      return a .. ColourName(name) .. rest
+    end
+  end
+  return label
+end
+
+local function IndexOf(t, v)
+  for i, x in ipairs(t) do if x == v then return i end end
+end
+
+local function SendCopper()
+  if SendMailMoney and MoneyInputFrame_GetCopper then
+    return MoneyInputFrame_GetCopper(SendMailMoney) or 0
+  end
+  return 0
+end
+
+local function IsCOD()
+  return SendMailCODButton and SendMailCODButton:GetChecked() and true or false
+end
+
+local MAXSEND = ATTACHMENTS_MAX_SEND or 12
+local MAXRECV = ATTACHMENTS_MAX_RECEIVE or 16
+
+---------------------------------------------------------------------------
+-- Character registry
+---------------------------------------------------------------------------
+local function MoveKey(old, new)
+  if old == new or not DB.chars[old] then return end
+  local p = IndexOf(DB.pins, old)
+  if p then
+    if IndexOf(DB.pins, new) then table.remove(DB.pins, p) else DB.pins[p] = new end
+  end
+  if DB.bank[old] then DB.bank[new] = true end
+  if DB.hidden[old] then DB.hidden[new] = true end
+  if DB.default == old then DB.default = new end
+  DB.chars[old], DB.bank[old], DB.hidden[old] = nil, nil, nil
+end
+
+local function RegisterMe()
+  local first, second
+  if UnitFullName then first, second = UnitFullName("player") end
+  if not first or first == "" then first = UnitName("player") end
+  myRealm = Realm()
+  local surname
+  -- Forever: the second value is a surname, not a realm.
+  if type(second) == "string" and second ~= "" and second ~= myRealm then surname = second end
+  myName = surname and (first .. " " .. surname) or first
+  myKey = (myRealm ~= "") and (myName .. "-" .. myRealm) or myName
+  myFaction = UnitFactionGroup("player")
+  -- 0.1/0.2 saved this character as "First-Realm" (surname missing): carry its settings over.
+  MoveKey(first .. "-" .. myRealm, myKey)
+  local className, class = UnitClass("player")
+  local c = DB.chars[myKey] or {}
+  c.name, c.surname, c.full, c.realm = first, surname, myName, myRealm
+  c.faction, c.class, c.className, c.level = myFaction, class, className, UnitLevel("player")
+  DB.chars[myKey] = c
+end
+
+local function Eligible(k)
+  if IsOther(k) then return DB.others[k] ~= nil end
+  local c = DB.chars[k]
+  return c and k ~= myKey and c.faction == myFaction and not DB.hidden[k]
+end
+
+---------------------------------------------------------------------------
+-- To / Subject fields
+---------------------------------------------------------------------------
+local function SetTo(k)
+  local box = SendMailNameEditBox
+  if not box then return end
+  box:SetText(ToName(k))
+  box:ClearFocus()
+end
+
+local function FillDefault()
+  local box = SendMailNameEditBox
+  if not box or box:HasFocus() or (box:GetText() or "") ~= "" then return end
+  local k = DB.default
+  if k and Eligible(k) then box:SetText(ToName(k)) end
+end
+
+local lastAuto
+
+local function AttachedNames()
+  local first, names = nil, {}
+  for i = 1, MAXSEND do
+    local name, _, _, count = GetSendMailItem(i)
+    if name then
+      names[name] = true
+      if not first then
+        first = (type(count) == "number" and count > 1) and (name .. " x" .. count) or name
+      end
+    end
+  end
+  return first, names
+end
+
+local function UpdateSubject()
+  local box = SendMailSubjectEditBox
+  if not box or box:HasFocus() then return end
+  local firstItem, names = AttachedNames()
+  local money = SendCopper()
+  local want
+  if money > 0 then
+    if IsCOD() then
+      want = (firstItem and (firstItem .. " ") or "") .. "(COD " .. Coins(money) .. ")"
+    else
+      want = Coins(money)
+    end
+  else
+    want = firstItem or ""
+  end
+  local cur = box:GetText() or ""
+  -- Only replace our own text, an empty box, or Blizzard's plain item-name fill.
+  if cur == want then lastAuto = want; return end
+  if cur == "" or cur == lastAuto or names[cur] then
+    box:SetText(want)
+    lastAuto = want
+  end
+end
+
+---------------------------------------------------------------------------
+-- Alt panel
+---------------------------------------------------------------------------
+local TILEH, ROWH, NROWS, W = 30, 32, 11, 240
+local CLASS_TEX = "Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes"
+local BACKDROP = {
+  bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+  edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+  tile = true, tileSize = 16, edgeSize = 16,
+  insets = { left = 4, right = 4, top = 4, bottom = 4 },
+}
+local TEMPLATE = BackdropTemplateMixin and "BackdropTemplate" or nil
+
+local panel = CreateFrame("Frame", "NezzurMailPanel", UIParent, TEMPLATE)
+panel:SetSize(W, 32 + NROWS * ROWH + 32)
+panel:SetFrameStrata("DIALOG")
+panel:SetClampedToScreen(true)
+panel:EnableMouse(true)
+panel:EnableMouseWheel(true)
+if panel.SetBackdrop then
+  panel:SetBackdrop(BACKDROP)
+  panel:SetBackdropColor(0, 0, 0, 0.9)
+end
+panel:Hide()
+
+local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+title:SetPoint("TOPLEFT", 10, -10)
+
+local hint = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+hint:SetPoint("BOTTOMLEFT", 10, 8)
+hint:SetPoint("BOTTOMRIGHT", -10, 8)
+hint:SetJustifyH("LEFT")
+hint:SetText("Click: put in To field\nRight-click: options. Drag pinned.")
+
+local empty = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+empty:SetPoint("TOPLEFT", 10, -66)
+empty:SetPoint("RIGHT", -10, 0)
+empty:SetJustifyH("LEFT")
+empty:SetText("No other characters yet.\nLog in once on each alt with Nezzur's Mail enabled to add it.\n\nTo add someone else, type their name in the To field and click the star beside it.")
+
+local rows, list, nPinned, offset = {}, {}, 0, 0
+local pinStart = 2 -- list index of the first pinned alt (1 = "Alts" header)
+local nAlts, nOthers = 0, 0
+local HEADER = "#"
+local menu, OpenMenu
+
+local function ByName(a, b) return ToName(a):lower() < ToName(b):lower() end
+
+local function BuildList()
+  wipe(list)
+  list[1] = HEADER .. "Alts"
+  local inPins = {}
+  for _, k in ipairs(DB.pins) do
+    inPins[k] = true
+    if Eligible(k) then list[#list + 1] = k end
+  end
+  nPinned = #list - 1
+  local rest = {}
+  for k in pairs(DB.chars) do
+    if not inPins[k] and Eligible(k) then rest[#rest + 1] = k end
+  end
+  table.sort(rest, ByName)
+  for _, k in ipairs(rest) do list[#list + 1] = k end
+  nAlts = #list - 1
+  local others = {}
+  for k in pairs(DB.others) do others[#others + 1] = k end
+  table.sort(others, ByName)
+  nOthers = #others
+  if nOthers > 0 then
+    list[#list + 1] = HEADER .. "Others"
+    for _, k in ipairs(others) do list[#list + 1] = k end
+  end
+end
+
+local function IsHeader(k) return k:sub(1, 1) == HEADER end
+
+local function ShowHeader(r, k)
+  r.key = nil
+  r:EnableMouse(false)
+  r.fill:Hide(); r.edge:Hide(); r.icon:Hide(); r.sub:Hide()
+  r.pin:Hide(); r.bank:Hide(); r.def:Hide()
+  local label = k:sub(2)
+  r.text:ClearAllPoints()
+  r.text:SetPoint("BOTTOMLEFT", 2, 3)
+  r.text:SetText(("%s (%d)"):format(label, label == "Alts" and nAlts or nOthers))
+  r.text:SetTextColor(1, 0.82, 0)
+  r:Show()
+end
+
+local function Refresh()
+  if not DB then return end
+  BuildList()
+  offset = max(0, min(offset, #list - NROWS))
+  for i, r in ipairs(rows) do
+    local idx = i + offset
+    local k = list[idx]
+    if k and IsHeader(k) then
+      ShowHeader(r, k)
+    elseif k then
+      local other = IsOther(k)
+      local c = other and DB.others[k] or DB.chars[k]
+      r.key = k
+      r:EnableMouse(true)
+      r.fill:Show(); r.edge:Show(); r.icon:Show(); r.sub:Show()
+      r.text:ClearAllPoints()
+      r.text:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 6, 0)
+      r.text:SetPoint("RIGHT", r.bank, "LEFT", -2, 0)
+      r.text:SetText(ToName(k)) -- full "First Surname"
+      local cname = c.className or (c.class and LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[c.class]) or ""
+      if other then
+        r.sub:SetText(c.level and ("Level %s %s"):format(c.level, cname) or "|cff999999Favourite|r")
+      elseif c.full then
+        r.sub:SetText(("Level %s %s"):format(c.level or "?", cname))
+      else
+        r.sub:SetText("|cffff8040Log in on this alt once to get its surname|r")
+      end
+      local col = RAID_CLASS_COLORS and c.class and RAID_CLASS_COLORS[c.class]
+      if col then
+        r.text:SetTextColor(col.r, col.g, col.b)
+        r.fill:SetColorTexture(col.r, col.g, col.b, 0.22)
+        r.edge:SetColorTexture(col.r, col.g, col.b, 0.9)
+      else
+        r.text:SetTextColor(1, 1, 1)
+        r.fill:SetColorTexture(0.5, 0.5, 0.5, 0.22)
+        r.edge:SetColorTexture(0.5, 0.5, 0.5, 0.9)
+      end
+      local tc = CLASS_ICON_TCOORDS and c.class and CLASS_ICON_TCOORDS[c.class]
+      if tc then
+        r.icon:SetTexture(CLASS_TEX)
+        r.icon:SetTexCoord(tc[1], tc[2], tc[3], tc[4])
+      elseif other then
+        r.icon:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_1")
+        r.icon:SetTexCoord(0, 1, 0, 1)
+      else
+        r.icon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+        r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+      end
+      r.pin:SetShown(not other and idx >= pinStart and idx < pinStart + nPinned)
+      r.bank:SetShown(DB.bank[k] and true or false)
+      r.def:SetShown(DB.default == k)
+      r:Show()
+    else
+      r.key = nil
+      r:Hide()
+    end
+  end
+  empty:SetShown(nAlts == 0 and nOthers == 0)
+  title:SetText("Send to")
+end
+
+-- Drag to reorder pinned characters
+local dragKey
+local marker = panel:CreateTexture(nil, "OVERLAY")
+marker:SetColorTexture(1, 0.82, 0, 0.9)
+marker:SetSize(W - 16, 2)
+marker:Hide()
+
+local function DropSlot() -- 0..nPinned = insert after that many pinned
+  local _, y = GetCursorPosition()
+  y = y / panel:GetEffectiveScale()
+  local top = rows[1]:GetTop() or 0
+  local b = floor((top - y) / ROWH + 0.5) + offset -- boundary below list[b]
+  return max(0, min(nPinned, b - (pinStart - 1)))
+end
+
+local function DragUpdate()
+  if not dragKey then return end
+  local rowsAbove = DropSlot() + (pinStart - 1) - offset
+  marker:ClearAllPoints()
+  marker:SetPoint("TOPLEFT", rows[1], "TOPLEFT", 0, -rowsAbove * ROWH + 1)
+  marker:SetShown(rowsAbove >= 0 and rowsAbove <= NROWS)
+end
+
+local function DragFinish()
+  if not dragKey then return end
+  local p = DropSlot()
+  local vis = {}
+  for i = 1, nPinned do vis[i] = list[pinStart + i - 1] end
+  local from = IndexOf(vis, dragKey)
+  if from then
+    table.remove(vis, from)
+    if p >= from then p = p - 1 end
+    table.insert(vis, p + 1, dragKey)
+    local seen, pins = {}, {}
+    for _, k in ipairs(vis) do pins[#pins + 1] = k; seen[k] = true end
+    for _, k in ipairs(DB.pins) do if not seen[k] then pins[#pins + 1] = k end end
+    DB.pins = pins
+  end
+  dragKey = nil
+  marker:Hide()
+  panel:SetScript("OnUpdate", nil)
+  Refresh()
+end
+
+for i = 1, NROWS do
+  local r = CreateFrame("Button", nil, panel)
+  r:SetSize(W - 16, TILEH)
+  r:SetPoint("TOPLEFT", 8, -30 - (i - 1) * ROWH)
+  r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  r:RegisterForDrag("LeftButton")
+
+  -- Filled tile: class-coloured fill with a coloured strip on the left edge
+  r.fill = r:CreateTexture(nil, "BACKGROUND")
+  r.fill:SetAllPoints()
+  r.edge = r:CreateTexture(nil, "BORDER")
+  r.edge:SetPoint("TOPLEFT")
+  r.edge:SetPoint("BOTTOMLEFT")
+  r.edge:SetWidth(3)
+  local hl = r:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetAllPoints()
+  hl:SetColorTexture(1, 1, 1, 0.12)
+
+  r.icon = r:CreateTexture(nil, "ARTWORK")
+  r.icon:SetSize(TILEH - 6, TILEH - 6)
+  r.icon:SetPoint("LEFT", 6, 0)
+
+  r.pin = r:CreateTexture(nil, "OVERLAY")
+  r.pin:SetSize(12, 12)
+  r.pin:SetPoint("TOPLEFT", r.icon, "TOPLEFT", -4, 4)
+  r.pin:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_1")
+
+  r.def = r:CreateTexture(nil, "ARTWORK")
+  r.def:SetSize(14, 14)
+  r.def:SetPoint("RIGHT", -4, 0)
+  r.def:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+
+  r.bank = r:CreateTexture(nil, "ARTWORK")
+  r.bank:SetSize(14, 14)
+  r.bank:SetPoint("RIGHT", r.def, "LEFT", -2, 0)
+  r.bank:SetTexture("Interface\\Icons\\INV_Misc_Coin_02")
+  r.bank:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+  r.text = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  r.text:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 6, 0)
+  r.text:SetPoint("RIGHT", r.bank, "LEFT", -2, 0)
+  r.text:SetJustifyH("LEFT")
+  r.text:SetWordWrap(false)
+
+  r.sub = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  r.sub:SetPoint("BOTTOMLEFT", r.icon, "BOTTOMRIGHT", 6, 0)
+  r.sub:SetPoint("RIGHT", r.bank, "LEFT", -2, 0)
+  r.sub:SetJustifyH("LEFT")
+  r.sub:SetWordWrap(false)
+  r.sub:SetTextColor(0.85, 0.85, 0.85)
+
+  r:SetScript("OnClick", function(self, btn)
+    if not self.key or (self.dragEnd and GetTime() - self.dragEnd < 0.3) then return end
+    if btn == "RightButton" then OpenMenu(self) else menu:Hide(); SetTo(self.key) end
+  end)
+  r:SetScript("OnDragStart", function(self)
+    local idx = self.key and IndexOf(list, self.key)
+    if idx and idx >= pinStart and idx < pinStart + nPinned and nPinned > 1 then
+      menu:Hide()
+      dragKey = self.key
+      panel:SetScript("OnUpdate", DragUpdate)
+    end
+  end)
+  r:SetScript("OnDragStop", function(self)
+    if dragKey then self.dragEnd = GetTime(); DragFinish() end
+  end)
+  rows[i] = r
+end
+
+panel:SetScript("OnMouseWheel", function(_, d)
+  offset = offset - d * 3
+  Refresh()
+end)
+
+-- Own right-click menu
+menu = CreateFrame("Frame", nil, UIParent, TEMPLATE)
+menu:SetFrameStrata("FULLSCREEN_DIALOG")
+menu:SetClampedToScreen(true)
+menu:EnableMouse(true)
+if menu.SetBackdrop then
+  menu:SetBackdrop(BACKDROP)
+  menu:SetBackdropColor(0, 0, 0, 0.95)
+end
+menu:Hide()
+menu.items = {}
+for i = 1, 5 do
+  local b = CreateFrame("Button", nil, menu)
+  b:SetSize(170, 18)
+  b:SetPoint("TOPLEFT", 8, -8 - (i - 1) * 18)
+  b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+  b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  b.text:SetPoint("LEFT", 4, 0)
+  b:SetScript("OnClick", function(self)
+    menu:Hide()
+    if self.fn then self.fn() end
+    Refresh()
+  end)
+  menu.items[i] = b
+end
+
+function OpenMenu(row)
+  local k = row.key
+  local pinned = IndexOf(DB.pins, k)
+  local opts
+  if IsOther(k) then
+    opts = {
+      { DB.default == k and "Stop filling To by default" or "Fill To field by default", function()
+          if DB.default == k then DB.default = nil else DB.default = k; FillDefault() end
+        end },
+      { "Remove from Others", function()
+          DB.others[k] = nil
+          if DB.default == k then DB.default = nil end
+        end },
+      { "|cff808080Cancel|r", nil },
+    }
+  else
+  opts = {
+    { pinned and "Unpin" or "Pin to top", function()
+        if pinned then table.remove(DB.pins, pinned) else DB.pins[#DB.pins + 1] = k end
+      end },
+    { DB.bank[k] and "Unmark banking alt" or "Mark as banking alt", function()
+        if DB.bank[k] then
+          DB.bank[k] = nil
+          if DB.default == k then DB.default = nil end
+        else
+          DB.bank[k] = true
+        end
+      end },
+    { DB.default == k and "Stop filling To by default" or "Fill To field by default", function()
+        if DB.default == k then DB.default = nil else DB.default = k; DB.bank[k] = true; FillDefault() end
+      end },
+    { "Hide from list", function()
+        DB.hidden[k] = true
+        Print(ToName(k) .. " hidden. Type /nmail unhide to bring hidden characters back.")
+      end },
+    { "|cff808080Cancel|r", nil },
+  }
+  end
+  for i, b in ipairs(menu.items) do
+    local o = opts[i]
+    if o then
+      b.text:SetText(o[1])
+      b.fn = o[2]
+      b:Show()
+    else
+      b.fn = nil
+      b:Hide()
+    end
+  end
+  menu:SetSize(186, 16 + #opts * 18)
+  menu:ClearAllPoints()
+  menu:SetPoint("TOPLEFT", row, "TOPRIGHT", 6, 4)
+  menu:Show()
+end
+
+---------------------------------------------------------------------------
+-- Star beside the To field: favourite a non-alt into "Others"
+---------------------------------------------------------------------------
+local STAR_TEX = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1"
+
+local function UnitFull(unit)
+  if not UnitExists(unit) or not UnitIsPlayer(unit) or not UnitFullName then return end
+  local a, b = UnitFullName(unit)
+  if issecretvalue and (issecretvalue(a) or issecretvalue(b)) then return end
+  if not a or a == "" then return end
+  if b and b ~= "" and b ~= myRealm then return a .. " " .. b end
+  return a
+end
+
+-- Remember a player's class (for coloured names in the summary), and fill in
+-- class and level for a favourite. Used for target, mouseover and group members.
+local function Remember(name, class)
+  if type(name) ~= "string" or type(class) ~= "string" or name == "" or class == "" then return end
+  if issecretvalue and (issecretvalue(name) or issecretvalue(class)) then return end
+  local n = Norm(name)
+  if n == "" then return end
+  local e = DB.seen[n]
+  if not e then e = {}; DB.seen[n] = e end
+  e.class, e.t = class, time()
+  if name:find(" ") or not e.name then e.name = name end
+end
+
+local function Learn(unit)
+  local name = UnitFull(unit)
+  if not name then return end
+  local className, class = UnitClass(unit)
+  if issecretvalue and (issecretvalue(class) or issecretvalue(className)) then return end
+  Remember(name, class)
+  local o = DB.others[OtherKey(name)]
+  if not o then return end
+  o.full, o.class, o.className, o.level = name, class, className, UnitLevel(unit)
+  if panel:IsShown() then Refresh() end
+end
+
+local function AltFor(name)
+  local n = Trim(name):lower()
+  for k, c in pairs(DB.chars) do
+    if ToName(k):lower() == n or (c.full and c.full:lower() == n) or k:lower() == n then return k end
+  end
+end
+
+local function Capitalise(s)
+  return (s:gsub("^%l", string.upper):gsub(" %l", string.upper))
+end
+
+local star = CreateFrame("Button", nil, UIParent)
+star:SetSize(18, 18)
+star:SetFrameStrata("DIALOG")
+star:Hide()
+star.tex = star:CreateTexture(nil, "ARTWORK")
+star.tex:SetAllPoints()
+star.tex:SetTexture(STAR_TEX)
+local starHL = star:CreateTexture(nil, "HIGHLIGHT")
+starHL:SetAllPoints()
+starHL:SetTexture(STAR_TEX)
+starHL:SetBlendMode("ADD")
+starHL:SetAlpha(0.5)
+-- Own hover label (we never write to GameTooltip)
+star.label = CreateFrame("Frame", nil, star, TEMPLATE)
+star.label:SetFrameStrata("TOOLTIP")
+star.label:SetPoint("BOTTOMLEFT", star, "TOPRIGHT", 0, 2)
+if star.label.SetBackdrop then
+  star.label:SetBackdrop(BACKDROP)
+  star.label:SetBackdropColor(0, 0, 0, 0.95)
+end
+star.label.text = star.label:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+star.label.text:SetPoint("CENTER")
+star.label:Hide()
+
+local STAR_TIPS = {
+  empty = "Type a name in the To field, then click to add it to Others",
+  add = "Add %s to Others",
+  fav = "Remove %s from Others",
+  alt = "%s is one of your alts",
+}
+
+local function StarState()
+  local box = SendMailNameEditBox
+  local text = box and Trim(box:GetText()) or ""
+  if text == "" then return "empty", text end
+  if AltFor(text) then return "alt", text end
+  if DB.others[OtherKey(text)] then return "fav", text end
+  return "add", text
+end
+
+local function UpdateStar()
+  local state, text = StarState()
+  star.state, star.name = state, text
+  star.tex:SetDesaturated(state ~= "fav")
+  star.tex:SetAlpha((state == "fav" and 1) or (state == "add" and 0.8) or 0.35)
+  if star.label:IsShown() then
+    star.label.text:SetText(STAR_TIPS[state]:format(text))
+    star.label:SetSize(star.label.text:GetStringWidth() + 16, 22)
+  end
+end
+
+local function PositionStar()
+  local box = SendMailNameEditBox
+  if not box then star:Hide(); return end
+  local r, b, t = box:GetRight(), box:GetBottom(), box:GetTop()
+  if not r or not b or not t then return end
+  local s = box:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  local x, y = floor(r * s + 3), floor((b + t) / 2 * s)
+  if x ~= star.x or y ~= star.y then
+    star.x, star.y = x, y
+    star:ClearAllPoints()
+    star:SetPoint("LEFT", UIParent, "BOTTOMLEFT", x, y)
+  end
+  star:Show()
+end
+
+star:SetScript("OnEnter", function() star.label:Show(); UpdateStar() end)
+star:SetScript("OnLeave", function() star.label:Hide() end)
+star:SetScript("OnClick", function()
+  local state, text = StarState()
+  if state == "add" then
+    local k = OtherKey(text)
+    DB.others[k] = { full = Capitalise(text) }
+    Learn("target")
+    Print("Added " .. DB.others[k].full .. " to Others.")
+  elseif state == "fav" then
+    local k = OtherKey(text)
+    Print("Removed " .. (DB.others[k].full or text) .. " from Others.")
+    DB.others[k] = nil
+    if DB.default == k then DB.default = nil end
+  elseif state == "alt" then
+    Print(text .. " is already in your Alts list.")
+  end
+  UpdateStar()
+  Refresh()
+end)
+
+panel:SetScript("OnHide", function()
+  menu:Hide()
+  dragKey = nil
+  marker:Hide()
+  panel:SetScript("OnUpdate", nil)
+end)
+
+-- Keep the panel beside the mail frame using screen coordinates (no anchoring to Blizzard frames).
+-- Hide button on the panel, and a small tab beside the mailbox to bring it back.
+local function ArrowButton(parent, page)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetSize(24, 24)
+  b:SetNormalTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. page .. "-Up")
+  b:SetPushedTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. page .. "-Down")
+  b:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+  return b
+end
+
+local hideBtn = ArrowButton(panel, "PrevPage")
+hideBtn:SetPoint("TOPRIGHT", -5, -4)
+
+local cog = CreateFrame("Button", nil, panel)
+cog:SetSize(16, 16)
+cog:SetPoint("RIGHT", hideBtn, "LEFT", -2, 0)
+cog:SetNormalTexture("Interface\\Icons\\INV_Misc_Gear_01")
+cog:GetNormalTexture():SetTexCoord(0.08, 0.92, 0.08, 0.92)
+cog:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+cog:SetScript("OnClick", function() if OpenOptions then OpenOptions() end end)
+hideBtn:SetScript("OnClick", function()
+  DB.panelHidden = true
+  panel:Hide()
+end)
+
+local tab = CreateFrame("Frame", nil, UIParent, TEMPLATE)
+tab:SetSize(34, 34)
+tab:SetFrameStrata("DIALOG")
+if tab.SetBackdrop then
+  tab:SetBackdrop(BACKDROP)
+  tab:SetBackdropColor(0, 0, 0, 0.9)
+end
+tab:Hide()
+local showBtn = ArrowButton(tab, "NextPage")
+showBtn:SetPoint("CENTER")
+showBtn:SetScript("OnClick", function()
+  DB.panelHidden = nil
+  tab:Hide()
+  panel:Show()
+  Refresh()
+end)
+
+-- Keep the panel (or tab) beside the mail frame using screen coordinates.
+local function Position()
+  local r, t = MailFrame:GetRight(), MailFrame:GetTop()
+  if not r or not t then return end
+  local s = MailFrame:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  local x, y = floor(r * s + 2), floor(t * s)
+  if x ~= panel.x or y ~= panel.y then
+    panel.x, panel.y = x, y
+    panel:ClearAllPoints()
+    panel:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
+    tab:ClearAllPoints()
+    tab:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
+  end
+end
+
+local sendWasOpen = false
+local CloseMailbox -- defined with the events below
+local hiddenTicks = 0
+
+local function Tick()
+  -- Backup for MAIL_CLOSED: the mail window has been gone for half a second.
+  if MailFrame and not MailFrame:IsShown() then
+    hiddenTicks = hiddenTicks + 1
+    if hiddenTicks >= 3 and CloseMailbox then CloseMailbox("mail window hidden") end
+  else
+    hiddenTicks = 0
+  end
+  local onSend = MailFrame and MailFrame:IsShown() and SendMailFrame and SendMailFrame:IsShown()
+  if onSend then
+    Position()
+    if not sendWasOpen then
+      sendWasOpen = true
+      offset = 0
+      FillDefault()
+    end
+    if DB.panelHidden then
+      if panel:IsShown() then panel:Hide() end
+      tab:Show()
+    else
+      tab:Hide()
+      if not panel:IsShown() then panel:Show(); Refresh() end
+    end
+    PositionStar()
+    UpdateStar()
+    UpdateSubject()
+  else
+    sendWasOpen = false
+    panel:Hide()
+    tab:Hide()
+    star:Hide()
+  end
+end
+
+local poll = CreateFrame("Frame")
+poll:Hide()
+poll.t = 0
+poll:SetScript("OnUpdate", function(self, e)
+  self.t = self.t + e
+  if self.t < 0.2 then return end
+  self.t = 0
+  local ok, err = pcall(Tick)
+  if not ok then Report("the mail window update", err) end
+end)
+
+---------------------------------------------------------------------------
+-- Transaction tracking
+---------------------------------------------------------------------------
+local S, seen, pendingSend, lastTake, ah, lastMoney
+local inbox = {}               -- snapshot of the inbox, taken on every MAIL_INBOX_UPDATE
+local moneyIn, moneyOut = {}, {} -- expected gold changes, settled against real PLAYER_MONEY changes
+local reported = {}
+
+local function Dbg(msg)
+  if DB and DB.debug then Print("|cff999999" .. msg .. "|r") end
+end
+
+-- Show an error in chat once per session (every time in debug mode) instead of hiding it.
+function Report(where, err)
+  if (DB and DB.debug) or not reported[where] then
+    reported[where] = true
+    Print(("problem in %s: %s"):format(where, tostring(err)))
+  end
+end
+
+local function Secret(v) return issecretvalue and issecretvalue(v) or false end
+local function Num(v) if Secret(v) then return 0 end return tonumber(v) or 0 end
+local function Str(v) if Secret(v) or type(v) ~= "string" then return "" end return v end
+
+local function NewSession()
+  S = { inM = {}, outM = {}, inI = {}, outI = {} }
+  seen = {}
+  wipe(moneyIn)
+  wipe(moneyOut)
+  pendingSend, lastTake = nil, nil
+  lastMoney = GetMoney()
+end
+
+local function AddMoney(t, label, amt)
+  if not S or not amt or amt <= 0 then return end
+  local e = t[label]
+  if not e then e = { amt = 0, n = 0 }; t[label] = e end
+  e.amt = e.amt + amt
+  e.n = e.n + 1
+end
+
+local function AddItem(t, note, link, count)
+  if not S or not link then return end
+  count = (type(count) == "number" and count > 0) and count or 1
+  t[note] = t[note] or {}
+  t[note][link] = (t[note][link] or 0) + count
+  return { t = t, note = note, link = link, count = count }
+end
+
+-- Auction mail subjects from Blizzard's own (localized) strings
+local PATS = {}
+local function Pat(g)
+  if type(g) ~= "string" then return nil end
+  local p = g:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+  p = p:gsub("%%%%s", ".+")
+  return "^" .. p
+end
+local function BuildPatterns()
+  PATS = {
+    { "ah_expired", Pat(AUCTION_EXPIRED_MAIL_SUBJECT) },
+    { "ah_cancelled", Pat(AUCTION_REMOVED_MAIL_SUBJECT) },
+    { "ah_outbid", Pat(AUCTION_OUTBID_MAIL_SUBJECT) },
+    { "ah_sold", Pat(AUCTION_SOLD_MAIL_SUBJECT) },
+    { "ah_won", Pat(AUCTION_WON_MAIL_SUBJECT) },
+    { "cod", Pat(COD_PAYMENT) },
+  }
+end
+
+local function Classify(i, sender, subject)
+  if GetInboxInvoiceInfo then
+    local ok, inv = pcall(GetInboxInvoiceInfo, i)
+    if ok and not Secret(inv) then
+      if inv == "seller" or inv == "seller_temp_invoice" then return "ah_sold" end
+      if inv == "buyer" then return "ah_won" end
+    end
+  end
+  for _, p in ipairs(PATS) do
+    if p[2] and subject:find(p[2]) then return p[1] end
+  end
+  if sender:find(AUCTION_HOUSE or "Auction House", 1, true) then return "ah" end
+  return "player"
+end
+
+local MONEY_LABEL = {
+  ah_sold = "Auction sales", ah_outbid = "Outbid refunds", ah = "Auction house",
+  ah_expired = "Auction house", ah_cancelled = "Auction house", ah_won = "Auction house",
+  cod = "COD payments received",
+}
+local ITEM_LABEL = {
+  ah_won = "Won at auction", ah_expired = "Expired auctions", ah_cancelled = "Cancelled auctions",
+  ah_sold = "Auction house", ah_outbid = "Auction house", ah = "Auction house",
+}
+
+local function ReadMail(i)
+  local _, _, sender, subject, money, cod, _, itemCount = GetInboxHeaderInfo(i)
+  sender, subject = Str(sender), Str(subject)
+  if sender == "" then sender = "?" end
+  local e = { sender = sender, subject = subject, money = Num(money), cod = Num(cod), items = {} }
+  e.kind = Classify(i, sender, subject)
+  if Num(itemCount) > 0 then
+    for a = 1, MAXRECV do
+      local name, _, _, count = GetInboxItem(i, a)
+      if name and not Secret(name) then
+        local link = GetInboxItemLink and GetInboxItemLink(i, a)
+        e.items[a] = { link = (type(link) == "string" and not Secret(link)) and link or name, count = Num(count) }
+      end
+    end
+  end
+  return e
+end
+
+local function Snapshot()
+  wipe(inbox)
+  local n = Num(GetInboxNumItems and GetInboxNumItems())
+  for i = 1, n do
+    local ok, e = pcall(ReadMail, i)
+    if ok then inbox[i] = e else Report("reading the inbox", e); break end
+  end
+end
+
+local function Mail(i)
+  i = tonumber(i)
+  if not i then return end
+  local e = inbox[i]
+  if not e then
+    local ok, r = pcall(ReadMail, i)
+    if ok then e = r; inbox[i] = r else Report("reading mail", r) end
+  end
+  return e
+end
+
+local function Expect(queue, label, amt)
+  if amt and amt > 0 then
+    local x = { label = label, amt = amt }
+    queue[#queue + 1] = x
+    return x
+  end
+end
+
+-- A real gold change: credit the expected entries it covers (exact amount first, then in order);
+-- anything left over is still counted, under a general label.
+local function Settle(queue, delta, dest, fallback)
+  for i, x in ipairs(queue) do
+    if x.amt == delta then
+      table.remove(queue, i)
+      AddMoney(dest, x.label, delta)
+      return
+    end
+  end
+  local i = 1
+  while queue[i] and delta > 0 do
+    local x = queue[i]
+    if x.amt <= delta then
+      delta = delta - x.amt
+      AddMoney(dest, x.label, x.amt)
+      table.remove(queue, i)
+    else
+      i = i + 1
+    end
+  end
+  if delta > 0 then AddMoney(dest, fallback, delta) end
+end
+
+local function OnTakeMoney(i)
+  if not S then return end
+  local e = Mail(i)
+  if not e then Dbg("TakeInboxMoney(" .. tostring(i) .. "): mail not found"); return end
+  Dbg(("TakeInboxMoney(%s): %s from %s [%s]"):format(i, Coins(e.money), e.sender, e.kind))
+  if e.money <= 0 or seen["m" .. i] then return end
+  seen["m" .. i] = true
+  Expect(moneyIn, MONEY_LABEL[e.kind] or ("From " .. e.sender), e.money)
+end
+
+local function OnTakeItem(i, a)
+  if not S then return end
+  a = tonumber(a)
+  local e = Mail(i)
+  local it = e and a and e.items[a]
+  Dbg(("TakeInboxItem(%s, %s): %s"):format(tostring(i), tostring(a), it and it.link or "no item found"))
+  if not it or seen["i" .. i .. ":" .. a] then return end
+  seen["i" .. i .. ":" .. a] = true
+  lastTake = AddItem(S.inI, ITEM_LABEL[e.kind] or ("From " .. e.sender), it.link, it.count)
+  if lastTake then lastTake.key = "i" .. i .. ":" .. a end
+  if e.cod > 0 and not seen["c" .. i] then
+    seen["c" .. i] = true
+    Expect(moneyOut, "COD paid to " .. e.sender, e.cod)
+  end
+end
+
+local function OnAutoLoot(i)
+  Dbg("AutoLootMailItem(" .. tostring(i) .. ")")
+  OnTakeMoney(i)
+  local e = Mail(i)
+  if e then for a in pairs(e.items) do OnTakeItem(i, a) end end
+end
+
+local function CaptureSend(recipient)
+  if not S then return end
+  local money = Num(GetSendMailMoney and GetSendMailMoney())
+  local cod = Num(GetSendMailCOD and GetSendMailCOD())
+  if money == 0 and cod == 0 then
+    local m = SendCopper()
+    if IsCOD() then cod = m else money = m end
+  end
+  local to = Str(recipient)
+  local p = { to = to ~= "" and to or "?", money = money, cod = cod, items = {} }
+  p.postage = Num(GetSendMailPrice and GetSendMailPrice())
+  for i = 1, MAXSEND do
+    local name, _, _, count = GetSendMailItem(i)
+    if name and not Secret(name) then
+      local link = GetSendMailItemLink and GetSendMailItemLink(i)
+      p.items[#p.items + 1] = { link = (type(link) == "string" and not Secret(link)) and link or name, count = Num(count) }
+    end
+  end
+  p.exp = { Expect(moneyOut, "To " .. p.to, p.money), Expect(moneyOut, "Postage", p.postage) }
+  pendingSend = p
+  Dbg(("SendMail to %s: %s, postage %s, %d item(s)"):format(p.to, Coins(p.money), Coins(p.postage), #p.items))
+end
+
+local function CommitSend()
+  local p = pendingSend
+  pendingSend = nil
+  if not p or not S then return end
+  local note = "To " .. p.to .. (p.cod > 0 and (" (COD " .. Coins(p.cod) .. ")") or "")
+  for _, it in ipairs(p.items) do AddItem(S.outI, note, it.link, it.count) end
+end
+
+local function CancelSend()
+  local p = pendingSend
+  pendingSend = nil
+  if not p then return end
+  for _, x in pairs(p.exp) do
+    for i, y in ipairs(moneyOut) do if y == x then table.remove(moneyOut, i); break end end
+  end
+end
+
+local function Hook(name, fn)
+  if type(_G[name]) ~= "function" then
+    Dbg(name .. " doesn't exist in this client")
+    return
+  end
+  hooksecurefunc(name, function(...)
+    local ok, err = pcall(fn, ...)
+    if not ok then Report(name, err) end
+  end)
+end
+
+---------------------------------------------------------------------------
+-- Summary output
+---------------------------------------------------------------------------
+local function Total(t)
+  local s = 0
+  for _, e in pairs(t) do s = s + e.amt end
+  return s
+end
+
+local function MoneyLines(t, out)
+  local labels = {}
+  for l in pairs(t) do labels[#labels + 1] = l end
+  table.sort(labels, function(a, b) return t[a].amt > t[b].amt end)
+  for _, l in ipairs(labels) do
+    local e = t[l]
+    out[#out + 1] = ("   %s%s: %s"):format(ColourLabel(l), e.n > 1 and (" (" .. e.n .. ")") or "", Coins(e.amt, true))
+  end
+end
+
+-- Item quality from the item cache, else from the link's colour.
+local function Quality(link)
+  if GetItemInfo then
+    local ok, _, _, q = pcall(GetItemInfo, link)
+    if ok and type(q) == "number" then return q end
+  end
+  local hex = type(link) == "string" and link:match("^|c(%x%x%x%x%x%x%x%x)")
+  if hex and ITEM_QUALITY_COLORS then
+    hex = ("|c" .. hex):lower()
+    for q, c in pairs(ITEM_QUALITY_COLORS) do
+      if type(c) == "table" and type(c.hex) == "string" and c.hex:lower() == hex then return q end
+    end
+  end
+end
+
+-- The group an item counts under in the tighter summary:
+-- weapons and armour by quality ("Uncommon Weapons"), everything else by type ("Metal & Stone").
+local function GroupOf(link)
+  local itemType, subType, classID
+  if GetItemInfoInstant then
+    local ok, _, t, st, _, _, cid = pcall(GetItemInfoInstant, link)
+    if ok then itemType, subType, classID = t, st, cid end
+  end
+  if classID == 2 or classID == 4 then
+    local base = classID == 2 and "Weapons" or "Armor"
+    local q = Quality(link)
+    local qn = q and _G["ITEM_QUALITY" .. q .. "_DESC"]
+    local label = qn and (qn .. " " .. base) or base
+    local c = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
+    if c and c.hex then label = c.hex .. label .. "|r" end
+    return label
+  end
+  if type(subType) == "string" and subType ~= "" and subType ~= "Other" and subType ~= itemType then return subType end
+  if type(itemType) == "string" and itemType ~= "" then return itemType end
+  return "Other items"
+end
+
+local function ItemLines(t, out, mode)
+  if mode == "hide" then return end
+  local notes = {}
+  for n in pairs(t) do notes[#notes + 1] = n end
+  table.sort(notes)
+  for _, n in ipairs(notes) do
+    local parts = {}
+    if mode == "count" then
+      local total = 0
+      for _, c in pairs(t[n]) do if c > 0 then total = total + c end end
+      if total > 0 then parts[1] = total .. (total == 1 and " item" or " items") end
+    elseif mode == "grouped" then
+      local groups, order = {}, {}
+      for link, c in pairs(t[n]) do
+        if c > 0 then
+          local g = GroupOf(link)
+          if not groups[g] then groups[g] = 0; order[#order + 1] = g end
+          groups[g] = groups[g] + c
+        end
+      end
+      table.sort(order, function(a, b) return groups[a] > groups[b] end)
+      for _, g in ipairs(order) do parts[#parts + 1] = groups[g] .. "x " .. g end
+    else
+      for link, c in pairs(t[n]) do
+        if c > 0 then parts[#parts + 1] = c > 1 and (link .. " x" .. c) or link end
+      end
+      table.sort(parts)
+    end
+    for i = 1, #parts, 6 do
+      out[#out + 1] = ("   %s: %s"):format(ColourLabel(n), table.concat(parts, ", ", i, min(i + 5, #parts)))
+    end
+  end
+end
+
+local function Signed(c)
+  if c == 0 then return "0" end
+  return (c > 0 and "+" or "-") .. Coins(math.abs(c), true)
+end
+
+local function HasItems(t)
+  for _, links in pairs(t) do
+    for _, c in pairs(links) do if c > 0 then return true end end
+  end
+  return false
+end
+
+-- The summary lines for a session, using the current options (also used by /nmail last).
+local function BuildSummary(sess)
+  local o = DB.opt
+  local showGold, showItems = o.gold ~= "hide", o.items ~= "hide"
+  local inT, outT = Total(sess.inM), Total(sess.outM)
+  local hasIn = (showGold and inT > 0) or (showItems and HasItems(sess.inI))
+  local hasOut = (showGold and outT > 0) or (showItems and HasItems(sess.outI))
+  if not hasIn and not hasOut then return nil end
+  local out = { PREFIX .. " mailbox summary" }
+  local function Section(title, total, sign, money, items)
+    local head = title
+    if showGold then head = head .. " " .. (total > 0 and Signed(sign * total) or "no gold") end
+    out[#out + 1] = head
+    if showGold and o.gold == "detail" then MoneyLines(money, out) end
+    ItemLines(items, out, o.items)
+  end
+  if hasIn then Section("|cff20ff20Incoming:|r", inT, 1, sess.inM, sess.inI) end
+  if hasOut then Section("|cffff4040Outgoing:|r", outT, -1, sess.outM, sess.outI) end
+  if showGold and inT > 0 and outT > 0 then out[#out + 1] = "|cffffd100Net:|r " .. Signed(inT - outT) end
+  return out
+end
+
+local function PrintSummary()
+  if not S then return end
+  DB.lastS = S
+  DB.last = nil -- (0.3.x saved the printed lines; now the session itself is kept)
+  local out = BuildSummary(S)
+  if not out then Dbg("mailbox closed: nothing to report"); return end
+  if DB.opt.summary then for _, l in ipairs(out) do print(l) end end
+end
+
+local function PrintAH()
+  if not ah or (ah.spent == 0 and ah.back == 0) then return end
+  local out = { PREFIX .. " auction house summary" }
+  if ah.spent > 0 then out[#out + 1] = "   |cffff4040Spent|r (bids, buyouts, deposits): " .. Coins(ah.spent, true) end
+  if ah.back > 0 then out[#out + 1] = "   |cff20ff20Refunded:|r " .. Coins(ah.back, true) end
+  out[#out + 1] = "   Sales, won items and expired auctions arrive by mail and show in the mailbox summary."
+  DB.lastAH = out
+  if DB.opt.ah then for _, l in ipairs(out) do print(l) end end
+end
+
+local function PrintLast()
+  local any = false
+  if DB.lastS then
+    local out = BuildSummary(DB.lastS)
+    if out then any = true; for _, l in ipairs(out) do print(l) end end
+  end
+  if DB.lastAH then any = true; for _, l in ipairs(DB.lastAH) do print(l) end end
+  if not any then Print("No summary to show yet.") end
+end
+
+---------------------------------------------------------------------------
+-- Events
+---------------------------------------------------------------------------
+local ev = CreateFrame("Frame")
+local mailOpen = false
+
+local handlers = {}
+
+function handlers.ADDON_LOADED(name)
+  if name ~= ADDON then return end
+  NezzurMailDB = NezzurMailDB or {}
+  DB = NezzurMailDB
+  DB.chars = DB.chars or {}
+  DB.pins = DB.pins or {}
+  DB.bank = DB.bank or {}
+  DB.hidden = DB.hidden or {}
+  DB.others = DB.others or {}
+  DB.seen = DB.seen or {}
+  DB.opt = DB.opt or {}
+  if DB.summary ~= nil then DB.opt.summary = DB.summary; DB.summary = nil end -- 0.3.x setting
+  for k, v in pairs({ summary = true, ah = true, gold = "detail", items = "names" }) do
+    if DB.opt[k] == nil then DB.opt[k] = v end
+  end
+end
+
+local guildScanned = 0
+
+local function ScanGuild()
+  if not IsInGuild or not IsInGuild() or not GetNumGuildMembers or not GetGuildRosterInfo then return end
+  if GetTime() - guildScanned < 60 then return end
+  guildScanned = GetTime()
+  local n = GetNumGuildMembers() or 0
+  for i = 1, n do
+    local ok, name, _, _, _, _, _, _, _, _, _, class = pcall(GetGuildRosterInfo, i)
+    if ok then Remember(name, class) end
+  end
+end
+
+local function ScanGroup()
+  local prefix, count = "party", 4
+  if IsInRaid and IsInRaid() then prefix, count = "raid", 40 end
+  for i = 1, count do
+    local u = prefix .. i
+    if UnitExists(u) then Learn(u) end
+  end
+end
+
+function handlers.PLAYER_LOGIN()
+  -- Forget players not seen for 180 days.
+  local cutoff = time() - 180 * 86400
+  for n, e in pairs(DB.seen) do
+    if type(e) ~= "table" or (e.t or 0) < cutoff then DB.seen[n] = nil end
+  end
+  RegisterMe()
+  BuildPatterns()
+  Hook("SendMail", CaptureSend)
+  Hook("TakeInboxMoney", OnTakeMoney)
+  Hook("TakeInboxItem", OnTakeItem)
+  Hook("AutoLootMailItem", OnAutoLoot)
+end
+
+function handlers.PLAYER_LEVEL_UP(level)
+  if myKey and DB.chars[myKey] then DB.chars[myKey].level = level end
+end
+
+function handlers.PLAYER_TARGET_CHANGED()
+  Learn("target")
+end
+
+function handlers.UPDATE_MOUSEOVER_UNIT()
+  Learn("mouseover")
+end
+
+function handlers.GROUP_ROSTER_UPDATE()
+  ScanGroup()
+end
+
+function handlers.GUILD_ROSTER_UPDATE()
+  ScanGuild()
+end
+
+local function Finish()
+  if not S then return end
+  Dbg("writing the mailbox summary")
+  local ok, err = pcall(PrintSummary)
+  if not ok then Report("the summary", err) end
+  S = nil
+end
+
+function handlers.MAIL_SHOW()
+  if mailOpen then Dbg("MAIL_SHOW again (mailbox already open)"); return end
+  mailOpen = true
+  hiddenTicks = 0
+  Finish()
+  NewSession()
+  Snapshot()
+  local n = 0
+  for _ in pairs(inbox) do n = n + 1 end
+  Dbg(("mailbox opened (MAIL_SHOW): %d mail(s) in the inbox, you have %s"):format(n, Coins(GetMoney())))
+  lastAuto = nil
+  poll:Show()
+end
+
+function CloseMailbox(why)
+  if not mailOpen then return end
+  mailOpen = false
+  hiddenTicks = 0
+  poll:Hide()
+  sendWasOpen = false
+  tab:Hide()
+  star:Hide()
+  panel:Hide()
+  Dbg(("mailbox closed (%s): summary in 1 second"):format(why))
+  -- Give the last gold change a moment to arrive before printing.
+  C_Timer.After(1, function() if not mailOpen then Finish() end end)
+end
+
+function handlers.MAIL_CLOSED()
+  CloseMailbox("MAIL_CLOSED")
+end
+
+function handlers.MAIL_INBOX_UPDATE()
+  if not S then return end
+  if seen then wipe(seen) end
+  lastTake = nil
+  Snapshot()
+end
+
+function handlers.MAIL_SEND_SUCCESS()
+  CommitSend()
+  C_Timer.After(0.5, function() if mailOpen then pcall(FillDefault) end end)
+end
+
+function handlers.MAIL_FAILED()
+  CancelSend()
+end
+
+function handlers.UI_ERROR_MESSAGE(a, b)
+  local msg = type(a) == "string" and a or b
+  if lastTake and (msg == ERR_INV_FULL or msg == ERR_ITEM_MAX_COUNT) then
+    local t = lastTake
+    t.t[t.note][t.link] = (t.t[t.note][t.link] or 0) - t.count
+    if seen and t.key then seen[t.key] = nil end
+    lastTake = nil
+  end
+end
+
+function handlers.AUCTION_HOUSE_SHOW()
+  ah = { money = GetMoney(), spent = 0, back = 0 }
+end
+
+function handlers.PLAYER_MONEY()
+  local m = GetMoney()
+  if S then
+    local d = m - (lastMoney or m)
+    lastMoney = m
+    if d > 0 then
+      Settle(moneyIn, d, S.inM, "Other mail money")
+    elseif d < 0 then
+      Settle(moneyOut, -d, S.outM, "Other mail costs")
+    end
+    if d ~= 0 then Dbg("gold changed by " .. (d > 0 and "+" or "-") .. Coins(math.abs(d))) end
+  end
+  if ah then
+    local d = m - ah.money
+    if d < 0 then ah.spent = ah.spent - d else ah.back = ah.back + d end
+    ah.money = m
+  end
+end
+
+function handlers.AUCTION_HOUSE_CLOSED()
+  PrintAH()
+  ah = nil
+end
+
+for name in pairs(handlers) do pcall(ev.RegisterEvent, ev, name) end
+ev:SetScript("OnEvent", function(_, event, ...)
+  local ok, err = pcall(handlers[event], ...)
+  if not ok then Report(event, err) end
+end)
+
+---------------------------------------------------------------------------
+-- Options window (our own frame; not registered with Blizzard's Settings)
+---------------------------------------------------------------------------
+do
+  local f = CreateFrame("Frame", "NezzurMailOptions", UIParent, TEMPLATE)
+  f:SetWidth(380)
+  f:SetPoint("CENTER")
+  f:SetFrameStrata("DIALOG")
+  f:SetClampedToScreen(true)
+  f:EnableMouse(true)
+  f:SetMovable(true)
+  f:RegisterForDrag("LeftButton")
+  f:SetScript("OnDragStart", f.StartMoving)
+  f:SetScript("OnDragStop", f.StopMovingOrSizing)
+  if f.SetBackdrop then
+    f:SetBackdrop(BACKDROP)
+    f:SetBackdropColor(0, 0, 0, 0.92)
+  end
+  f:Hide()
+
+  local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  title:SetPoint("TOP", 0, -14)
+  title:SetText("Nezzur's Mail options")
+
+  local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+  close:SetPoint("TOPRIGHT", -2, -2)
+
+  local controls = {}
+  local y = -44
+
+  local function Heading(text)
+    y = y - 6
+    local fs = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    fs:SetPoint("TOPLEFT", 16, y)
+    fs:SetText(text)
+    y = y - 20
+  end
+
+  local function Check(text, get, set)
+    local b = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
+    b:SetSize(24, 24)
+    b:SetPoint("TOPLEFT", 14, y + 4)
+    local l = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    l:SetPoint("LEFT", b, "RIGHT", 2, 1)
+    l:SetText(text)
+    b:SetScript("OnClick", function(self)
+      set(self:GetChecked() and true or false)
+      OptionsRefresh()
+    end)
+    b.update = function() b:SetChecked(get() and true or false) end
+    controls[#controls + 1] = b
+    y = y - 26
+  end
+
+  local function Radio(text, key, value, example)
+    local b = CreateFrame("CheckButton", nil, f, "UIRadioButtonTemplate")
+    b:SetSize(16, 16)
+    b:SetPoint("TOPLEFT", 26, y)
+    local l = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    l:SetPoint("LEFT", b, "RIGHT", 4, 0)
+    l:SetText(text)
+    y = y - 20
+    if example then
+      local e = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+      e:SetPoint("TOPLEFT", 48, y + 2)
+      e:SetText("e.g. " .. example)
+      y = y - 14
+    end
+    b:SetScript("OnClick", function()
+      DB.opt[key] = value
+      OptionsRefresh()
+    end)
+    b.update = function() b:SetChecked(DB.opt[key] == value) end
+    controls[#controls + 1] = b
+  end
+
+  Heading("Summaries")
+  Check("Show a summary in chat when I close the mailbox",
+    function() return DB.opt.summary end, function(v) DB.opt.summary = v end)
+  Check("Show a summary when I close the auction house",
+    function() return DB.opt.ah end, function(v) DB.opt.ah = v end)
+
+  Heading("Gold in the mailbox summary")
+  Radio("Every source and recipient", "gold", "detail", "Auction sales (6): 140g, To Bank Alt: 50g, Postage: 60c")
+  Radio("Totals only", "gold", "total", "Incoming: +152g 30s   Outgoing: -50g 60c")
+  Radio("Don't show gold", "gold", "hide")
+
+  Heading("Items in the mailbox summary")
+  Radio("Every item by name", "items", "names", "[Linen Cloth] x20, [Copper Ore] x55, [Bronze Axe]")
+  Radio("Grouped by type", "items", "grouped", "4x Uncommon Weapons, 55x Metal & Stone, 20x Cloth")
+  Radio("Number of items only", "items", "count", "79 items")
+  Radio("Don't show items", "items", "hide")
+
+  Heading("Other")
+  Check("Debug messages in chat",
+    function() return DB.debug end, function(v) DB.debug = v or nil end)
+
+  local last = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  last:SetSize(170, 24)
+  last:SetPoint("TOPLEFT", 16, y - 8)
+  last:SetText("Show last summary")
+  last:SetScript("OnClick", function() PrintLast() end)
+  y = y - 40
+
+  f:SetHeight(-y + 10)
+
+  OptionsRefresh = function()
+    if not DB or not f:IsShown() then return end
+    for _, c in ipairs(controls) do c.update() end
+  end
+
+  OpenOptions = function()
+    if f:IsShown() then f:Hide(); return end
+    f:Show()
+    OptionsRefresh()
+  end
+end
+
+---------------------------------------------------------------------------
+-- Slash commands
+---------------------------------------------------------------------------
+SLASH_NEZZURMAIL1, SLASH_NEZZURMAIL2 = "/nmail", "/nezzurmail"
+SlashCmdList.NEZZURMAIL = function(msg)
+  local cmd, arg = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+  cmd = cmd:lower()
+  if cmd == "last" then
+    PrintLast()
+  elseif cmd == "options" or cmd == "config" or cmd == "o" then
+    OpenOptions()
+  elseif cmd == "summary" then
+    DB.opt.summary = not DB.opt.summary
+    Print("Mailbox summary " .. (DB.opt.summary and "on." or "off."))
+    if OptionsRefresh then OptionsRefresh() end
+  elseif cmd == "unhide" then
+    wipe(DB.hidden)
+    Print("All hidden characters are back in the list.")
+    Refresh()
+  elseif cmd == "forget" and arg ~= "" then
+    local a = arg:lower()
+    for k, c in pairs(DB.chars) do
+      if k:lower() == a or c.name:lower() == a or (c.full and c.full:lower() == a) then
+        DB.chars[k], DB.bank[k], DB.hidden[k] = nil, nil, nil
+        local p = IndexOf(DB.pins, k)
+        if p then table.remove(DB.pins, p) end
+        if DB.default == k then DB.default = nil end
+        Print("Forgot " .. k .. ".")
+        Refresh()
+        return
+      end
+    end
+    Print("No character called " .. arg .. ".")
+  elseif cmd == "panel" then
+    DB.panelHidden = not DB.panelHidden or nil
+    Print("Alt panel " .. (DB.panelHidden and "hidden" or "shown") .. " on the Send Mail tab.")
+  elseif cmd == "debug" then
+    DB.debug = not DB.debug or nil
+    Print("Debug " .. (DB.debug and "on: mail actions and gold changes are shown in chat." or "off."))
+    if OptionsRefresh then OptionsRefresh() end
+  else
+    Print("commands:")
+    print("   /nmail options  - open the options window")
+    print("   /nmail last  - show the last mailbox and auction house summaries")
+    print("   /nmail summary  - turn the mailbox summary on or off")
+    print("   /nmail panel  - hide or show the alt panel")
+    print("   /nmail unhide  - show hidden characters again")
+    print("   /nmail forget Name  - remove a deleted character")
+  end
+end
