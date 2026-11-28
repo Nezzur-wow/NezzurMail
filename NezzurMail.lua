@@ -18,14 +18,20 @@ local OpenOptions, OptionsRefresh -- the options window, defined near the end
 ---------------------------------------------------------------------------
 -- Helpers
 ---------------------------------------------------------------------------
+-- Gold as text ("12g 50s") or, for chat, with the gold, silver and copper coin icons.
+local COIN_ICON = {
+  g = "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t",
+  s = "|TInterface\\MoneyFrame\\UI-SilverIcon:0:0:2:0|t",
+  c = "|TInterface\\MoneyFrame\\UI-CopperIcon:0:0:2:0|t",
+}
 local function Coins(c, chat)
   c = floor(c or 0)
-  if chat and GetCoinTextureString and c > 0 then return GetCoinTextureString(c) end
   local g, s, cp = floor(c / 10000), floor(c / 100) % 100, c % 100
   local t = {}
-  if g > 0 then t[#t + 1] = g .. "g" end
-  if s > 0 then t[#t + 1] = s .. "s" end
-  if cp > 0 or #t == 0 then t[#t + 1] = cp .. "c" end
+  local function Add(n, k) t[#t + 1] = n .. (chat and COIN_ICON[k] or k) end
+  if g > 0 then Add(g, "g") end
+  if s > 0 then Add(s, "s") end
+  if cp > 0 or #t == 0 then Add(cp, "c") end
   return table.concat(t, " ")
 end
 
@@ -865,6 +871,34 @@ local function Secret(v) return issecretvalue and issecretvalue(v) or false end
 local function Num(v) if Secret(v) then return 0 end return tonumber(v) or 0 end
 local function Str(v) if Secret(v) or type(v) ~= "string" then return "" end return v end
 
+-- Item links by name. Auction sale receipts only give the item's name, so links are learned
+-- from your bags while the auction house is open (before you post) and from mail items.
+local function LearnLink(link)
+  if type(link) ~= "string" or Secret(link) then return end
+  local name = link:match("|h%[(.-)%]|h")
+  if name and name ~= "" then DB.links[name:lower()] = link:match("|c%x+|Hitem:[^|]+|h%[.-%]|h|r") or link end
+end
+
+local function LinkFor(name)
+  if type(name) ~= "string" or name == "" then return name end
+  local link = DB.links[name:lower()]
+  if link then return link end
+  if GetItemInfo then
+    local ok, _, l = pcall(GetItemInfo, name)
+    if ok and type(l) == "string" and not Secret(l) then return l end
+  end
+  return name
+end
+
+local function LearnBags()
+  local slots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
+  local getLink = C_Container and C_Container.GetContainerItemLink or GetContainerItemLink
+  if not slots or not getLink then return end
+  for bag = 0, NUM_BAG_SLOTS or 4 do
+    for slot = 1, slots(bag) or 0 do LearnLink(getLink(bag, slot)) end
+  end
+end
+
 local function NewSession()
   S = { inM = {}, outM = {}, inI = {}, outI = {}, sales = {} }
   seen = {}
@@ -946,10 +980,7 @@ local function ReadMail(i)
     if ok and inv == "seller" then
       item = Str(item)
       if item == "" then item = subject:match(": (.+)$") or "?" end
-      local okI, link
-      if GetItemInfo then okI, _, link = pcall(GetItemInfo, item) end
-      if not okI or type(link) ~= "string" or Secret(link) then link = nil end
-      e.sale = { item = link or item,
+      e.sale = { item = item,
         buyer = Str(buyer), price = Num(bid), deposit = Num(deposit), cut = Num(cut), count = Num(count) }
     end
   end
@@ -959,6 +990,7 @@ local function ReadMail(i)
       if name and not Secret(name) then
         local link = GetInboxItemLink and GetInboxItemLink(i, a)
         e.items[a] = { link = (type(link) == "string" and not Secret(link)) and link or name, count = Num(count) }
+        LearnLink(link)
       end
     end
   end
@@ -1017,6 +1049,16 @@ local function Settle(queue, delta, dest, fallback)
   if delta > 0 then AddMoney(dest, fallback, delta) end
 end
 
+-- One auction sale: " [Item] x5 sold for 12g, 2g 40s each (you got 11g 40s) to Buyer"
+local function SaleLine(r, when)
+  local what = r.count > 1 and (r.item .. " x" .. r.count) or r.item
+  local each = r.count > 1 and r.price > 0 and (", " .. Coins(floor(r.price / r.count), true) .. " each") or ""
+  local line = (" %s%s sold for %s%s"):format(when or "", what, Coins(r.price, true), each)
+  if r.net > 0 and r.net ~= r.price then line = line .. " (you got " .. Coins(r.net, true) .. ")" end
+  if r.buyer and r.buyer ~= "" then line = line .. " to " .. ColorName(r.buyer) end
+  return line
+end
+
 local function OnTakeMoney(i)
   if not S then return end
   local e = Mail(i)
@@ -1026,13 +1068,13 @@ local function OnTakeMoney(i)
   seen["m" .. i] = true
   Expect(moneyIn, MONEY_LABEL[e.kind] or ("From " .. e.sender), e.money)
   if e.sale then
-    local r = { t = time(), item = e.sale.item, count = e.sale.count, price = e.sale.price, net = e.money,
+    local r = { t = time(), item = LinkFor(e.sale.item), count = e.sale.count, price = e.sale.price, net = e.money,
       cut = e.sale.cut, deposit = e.sale.deposit, buyer = e.sale.buyer, char = myName }
     S.sales[#S.sales + 1] = r
     local log = DB.sales
     log[#log + 1] = r
     while #log > 500 do table.remove(log, 1) end
-    Dbg(("sale: %s x%d for %s (you got %s)"):format(r.item, r.count, Coins(r.price), Coins(r.net)))
+    if DB.opt.sales then print(PREFIX .. ":" .. SaleLine(r)) end
   end
 end
 
@@ -1200,16 +1242,6 @@ local function ItemLines(t, out, mode)
   end
 end
 
--- One auction sale: "[Item] x5 sold for 12g (you got 11g 40s) to Buyer"
-local function SaleLine(r, when)
-  local what = r.count > 1 and (r.item .. " x" .. r.count) or r.item
-  local each = r.count > 1 and r.price > 0 and (", " .. Coins(floor(r.price / r.count), true) .. " each") or ""
-  local line = ("   %s%s sold for %s%s"):format(when or "", what, Coins(r.price, true), each)
-  if r.net > 0 and r.net ~= r.price then line = line .. " (you got " .. Coins(r.net, true) .. ")" end
-  if r.buyer and r.buyer ~= "" then line = line .. " to " .. ColorName(r.buyer) end
-  return line
-end
-
 local function Signed(c)
   if c == 0 then return "0" end
   return (c > 0 and "+" or "-") .. Coins(math.abs(c), true)
@@ -1239,10 +1271,6 @@ local function BuildSummary(sess)
     ItemLines(items, out, o.items)
   end
   if hasIn then Section("|cff20ff20Incoming:|r", inT, 1, sess.inM, sess.inI) end
-  if showGold and o.sales and sess.sales and #sess.sales > 0 then
-    out[#out + 1] = "|cffffd100Auction sales:|r"
-    for _, r in ipairs(sess.sales) do out[#out + 1] = SaleLine(r) end
-  end
   if hasOut then Section("|cffff4040Outgoing:|r", outT, -1, sess.outM, sess.outI) end
   if showGold and inT > 0 and outT > 0 then out[#out + 1] = "|cffffd100Net:|r " .. Signed(inT - outT) end
   return out
@@ -1276,7 +1304,7 @@ local function PrintSales(n)
   for k = #log - n + 1, #log do
     local r = log[k]
     total = total + r.price
-    print(SaleLine(r, "|cff999999" .. date("%m/%d %H:%M", r.t) .. "|r  "))
+    print("  " .. SaleLine(r, "|cff999999" .. date("%m/%d %H:%M", r.t) .. "|r  "))
   end
   print("   Total: " .. Coins(total, true))
 end
@@ -1310,6 +1338,7 @@ function handlers.ADDON_LOADED(name)
   DB.others = DB.others or {}
   DB.seen = DB.seen or {}
   DB.sales = DB.sales or {}
+  DB.links = DB.links or {}
   DB.opt = DB.opt or {}
   if DB.summary ~= nil then DB.opt.summary = DB.summary; DB.summary = nil end -- 0.3.x setting
   for k, v in pairs({ summary = true, ah = true, sales = true, gold = "detail", items = "names" }) do
@@ -1441,6 +1470,11 @@ end
 
 function handlers.AUCTION_HOUSE_SHOW()
   ah = { money = GetMoney(), spent = 0, back = 0 }
+  LearnBags()
+end
+
+function handlers.BAG_UPDATE_DELAYED()
+  if ah then LearnBags() end -- items moved into your bags while the auction house is open
 end
 
 function handlers.PLAYER_MONEY()
@@ -1554,7 +1588,7 @@ do
     function() return DB.opt.summary end, function(v) DB.opt.summary = v end)
   Check("Show a summary when I close the auction house",
     function() return DB.opt.ah end, function(v) DB.opt.ah = v end)
-  Check("List each auction sale and its price in the mailbox summary",
+  Check("Show each auction sale and its price in chat as I collect it",
     function() return DB.opt.sales end, function(v) DB.opt.sales = v end)
 
   Heading("Gold in the mailbox summary")
