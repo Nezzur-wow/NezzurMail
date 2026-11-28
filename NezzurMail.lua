@@ -180,11 +180,23 @@ local function SetTo(k)
   box:ClearFocus()
 end
 
+-- The game puts the cursor in the To field when the Send Mail tab opens (and may clear the
+-- field just after), so the default is filled whenever the field is empty during a short window
+-- after the tab opens or a letter is sent, even while the field has focus.
+local fillUntil = 0
+
 local function FillDefault()
   local box = SendMailNameEditBox
-  if not box or box:HasFocus() or (box:GetText() or "") ~= "" then return end
+  if not box or (box:GetText() or "") ~= "" then return end
   local k = DB.default
-  if k and Eligible(k) then box:SetText(ToName(k)) end
+  if k and Eligible(k) then
+    box:SetText(ToName(k))
+    box:SetCursorPosition(#ToName(k))
+  end
+end
+
+local function StartDefaultFill(seconds)
+  fillUntil = GetTime() + (seconds or 1.5)
 end
 
 local lastAuto
@@ -194,10 +206,10 @@ local function AttachedNames()
   for i = 1, MAXSEND do
     local name, _, _, count = GetSendMailItem(i)
     if name then
+      local withCount = (type(count) == "number" and count > 1) and (name .. " (" .. count .. ")") or name
       names[name] = true
-      if not first then
-        first = (type(count) == "number" and count > 1) and (name .. " x" .. count) or name
-      end
+      names[withCount] = true -- the game's own automatic subject for this item
+      if not first then first = withCount end
     end
   end
   return first, names
@@ -211,7 +223,7 @@ local function UpdateSubject()
   local want
   if money > 0 then
     if IsCOD() then
-      want = (firstItem and (firstItem .. " ") or "") .. "(COD " .. Coins(money) .. ")"
+      want = firstItem and (firstItem .. ", COD " .. Coins(money)) or ("COD " .. Coins(money))
     else
       want = Coins(money)
     end
@@ -219,7 +231,7 @@ local function UpdateSubject()
     want = firstItem or ""
   end
   local cur = box:GetText() or ""
-  -- Only replace our own text, an empty box, or Blizzard's plain item-name fill.
+  -- Only replace our own text, an empty box, or the game's automatic item subject.
   if cur == want then lastAuto = want; return end
   if cur == "" or cur == lastAuto or names[cur] then
     box:SetText(want)
@@ -737,7 +749,7 @@ hideBtn:SetPoint("TOPRIGHT", -5, -4)
 local cog = CreateFrame("Button", nil, panel)
 cog:SetSize(16, 16)
 cog:SetPoint("RIGHT", hideBtn, "LEFT", -2, 0)
-cog:SetNormalTexture("Interface\\Icons\\INV_Misc_Gear_01")
+cog:SetNormalTexture("Interface\\Icons\\Trade_Engineering")
 cog:GetNormalTexture():SetTexCoord(0.08, 0.92, 0.08, 0.92)
 cog:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
 cog:SetScript("OnClick", function() if OpenOptions then OpenOptions() end end)
@@ -796,8 +808,9 @@ local function Tick()
     if not sendWasOpen then
       sendWasOpen = true
       offset = 0
-      FillDefault()
+      StartDefaultFill()
     end
+    if GetTime() < fillUntil then FillDefault() end
     if DB.panelHidden then
       if panel:IsShown() then panel:Hide() end
       tab:Show()
@@ -1357,7 +1370,7 @@ end
 
 function handlers.MAIL_SEND_SUCCESS()
   CommitSend()
-  C_Timer.After(0.5, function() if mailOpen then pcall(FillDefault) end end)
+  StartDefaultFill(2)
 end
 
 function handlers.MAIL_FAILED()

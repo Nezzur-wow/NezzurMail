@@ -21,8 +21,8 @@ Pick one character, alt or other, to fill the To field automatically whenever yo
 ### Automatic subjects
 The subject is filled in for you:
 - the gold you're sending, like **12g 50s 3c**
-- otherwise the first item attached, like **Linen Cloth x20**
-- with **(COD 5g)** added for cash on delivery
+- otherwise the first item attached, like **Linen Cloth (20)**
+- for cash on delivery, the charge is added: **Linen Cloth (20), COD 5g**
 
 Anything you type yourself is never overwritten.
 
