@@ -1,27 +1,65 @@
-# Packages the addon and uploads it to CurseForge whenever a version tag is pushed
-# (for example: git tag -a v1.0.1 -m "1.0.1" && git push --tags).
+# Packages the addon and uploads it to CurseForge.
+#
+# Fully automatic: whenever `main` changes, the version at the top of CHANGELOG.md
+# ("## 1.2.0", "## 1.2.0-beta1", ...) is compared with the existing tags. If that version
+# has no tag yet, this job creates the tag `v<version>` and publishes it. Otherwise nothing
+# is published. Pushing a `v*` tag by hand (or creating a GitHub release) also publishes.
+#
+# Release type comes from the version: "alpha" -> Alpha, "beta" -> Beta, otherwise Release.
 # Free: GitHub Actions costs nothing for public repositories.
 name: Package and release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
-  contents: write  # lets the packager attach the zip to a GitHub release too
+  contents: write  # create the tag and the GitHub release
 
 jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      CF_API_KEY: ${{ secrets.CF_API_KEY }}       # your CurseForge API token (add it as a repository secret)
+      CF_API_KEY: ${{ secrets.CF_API_KEY }}       # CurseForge API token (repository secret)
       GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}   # provided by GitHub automatically
     steps:
       - name: Check out the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 0  # full history and tags
+
+      - name: Decide whether there is a new version to publish
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "Tag ${GITHUB_REF#refs/tags/} was pushed: publishing it."
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version=$(grep -m1 -oE '^## [0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?' CHANGELOG.md | cut -c4- || true)
+          if [[ -z "$version" ]]; then
+            echo "No version heading found at the top of CHANGELOG.md: nothing to publish."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "$tag is already released: nothing to publish."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "New version $version: tagging $tag and publishing."
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "Nezzur's Mail $version"
+          git push origin "$tag"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
       - name: Package and upload
+        if: steps.version.outputs.publish == 'true'
         uses: BigWigsMods/packager@v2
