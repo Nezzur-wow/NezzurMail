@@ -5,18 +5,18 @@ Send mail to your alts in one click, get sensible subjects filled in for you, an
 ## Features
 
 ### Your alts beside the mailbox
-When you open the **Send Mail** tab, a panel appears to the right of the mailbox listing your other characters. Each one is a tile showing its class icon, full name and level, in its class colour.
+When you open the **Send Mail** tab, a panel appears to the right of the mailbox listing your other characters. Each one is a tile showing its class icon, full name and level, in its class color.
 
 - **Click** a tile to put that character in the To field.
 - **Right-click** for options: pin to the top, mark as a banking alt, make it the default recipient, or hide it.
 - **Drag** pinned characters into whatever order you like. Everyone else is listed alphabetically.
 - A character joins the list the first time you log in on it with Nezzur's Mail enabled.
 
-### Others
-Mail someone often who isn't your alt? Type their name in the To field and click the **star** beside it. They're saved under **Others**, and their class and level fill in once you've targeted or moused over them.
+### Favorites
+Mail someone often who isn't your alt? Type their name in the To field and click the **star** beside it. They're saved under **Favorites**, and their class and level fill in once you've targeted or moused over them.
 
 ### Default recipient
-Pick one character, alt or other, to fill the To field automatically whenever you open Send Mail and after each letter you send. It's never filled in with the character you're playing.
+Pick one character, alt or favorite, to fill the To field automatically whenever you open Send Mail and after each letter you send. It's never filled in with the character you're playing.
 
 ### Automatic subjects
 The subject is filled in for you:
@@ -29,11 +29,11 @@ Anything you type yourself is never overwritten.
 ### A summary when you close the mailbox
 A short report in chat of everything that came in and went out:
 - gold from auction sales, outbid refunds, COD payments and other players
-- items from players, auctions won, and expired or cancelled auctions
+- items from players, auctions won, and expired or canceled auctions
 - gold and items you sent, postage and COD paid
 - a net total
 
-Player names are shown in their class colour (grey if the class isn't known yet). Closing the auction house gives its own summary of gold spent and refunded.
+Player names are shown in their class color (gray if the class isn't known yet). Closing the auction house gives its own summary of gold spent and refunded.
 
 ### Options
 Open with the **gear** button on the panel or `/nmail options`:
@@ -58,5 +58,5 @@ The panel can be tucked away with its arrow button and brought back with the sma
 - Settings are saved account-wide.
 - Found a bug? Turn on `/nmail debug`, repeat what went wrong, and include the chat lines in your report.
 
-## Licence
+## License
 MIT. See LICENSE.

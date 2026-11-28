@@ -1,6 +1,6 @@
 -- Nezzur's Mail: alt list beside the Send Mail tab, automatic subjects,
 -- and a mailbox / auction house summary in chat.
--- Nezzur's Mail (c) 2026 Nezzur. MIT licence (see LICENSE).
+-- Nezzur's Mail (c) 2026 Nezzur. MIT license (see LICENSE).
 -- Taint-safe by design:
 -- no changes to Blizzard frames, our panel is positioned by screen
 -- coordinates, own menu (no Blizzard dropdowns), no GameTooltip writes.
@@ -38,7 +38,8 @@ end
 -- WoW: Forever names are "First Surname", unique across the region; the game's unit
 -- functions return the surname where the realm normally goes (as Olympus documents).
 -- Mail goes to the plain full name; other realms (normal WoW) get Name-Realm.
--- Favourites that aren't alts ("Others") are stored as DB.others["o:first surname"].
+-- Favorites (players who aren't your alts) are stored as DB.others["o:first surname"]
+-- (the saved-data key kept its original name, so existing entries carry over).
 local function Trim(s) return (s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
 local function OtherKey(name) return "o:" .. Trim(name):lower() end
 local function IsOther(k) return type(k) == "string" and k:sub(1, 2) == "o:" end
@@ -68,7 +69,7 @@ local function Norm(name)
   return n:lower()
 end
 
--- Class (and properly written name) for a player: alts, then Others, then players we've seen.
+-- Class (and properly written name) for a player: alts, then Favorites, then players we've seen.
 local function ClassOf(name)
   local n = Norm(name)
   if n == "" then return end
@@ -83,7 +84,7 @@ local function ClassOf(name)
 end
 
 local UNKNOWN_HEX = "ff9d9d9d"
-local function ColourName(name)
+local function ColorName(name)
   local class, proper = ClassOf(name)
   local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
   local hex = UNKNOWN_HEX
@@ -93,19 +94,19 @@ local function ColourName(name)
   return "|c" .. hex .. (proper or name) .. "|r"
 end
 
--- Colour the player name inside a summary label ("From X", "To X (COD 5g)", "COD paid to X").
+-- Color the player name inside a summary label ("From X", "To X (COD 5g)", "COD paid to X").
 local LABEL_PATTERNS = {
   "^(From )(.+)()$",
   "^(COD paid to )(.+)()$",
   "^(To )(.-)( %(COD .-%))$",
   "^(To )(.+)()$",
 }
-local function ColourLabel(label)
+local function ColorLabel(label)
   for _, p in ipairs(LABEL_PATTERNS) do
     local a, name, rest = label:match(p)
     if a then
       if type(rest) ~= "string" then rest = "" end
-      return a .. ColourName(name) .. rest
+      return a .. ColorName(name) .. rest
     end
   end
   return label
@@ -308,7 +309,7 @@ local function BuildList()
   table.sort(others, ByName)
   nOthers = #others
   if nOthers > 0 then
-    list[#list + 1] = HEADER .. "Others"
+    list[#list + 1] = HEADER .. "Favorites"
     for _, k in ipairs(others) do list[#list + 1] = k end
   end
 end
@@ -349,7 +350,7 @@ local function Refresh()
       r.text:SetText(ToName(k)) -- full "First Surname"
       local cname = c.className or (c.class and LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[c.class]) or ""
       if other then
-        r.sub:SetText(c.level and ("Level %s %s"):format(c.level, cname) or "|cff999999Favourite|r")
+        r.sub:SetText(c.level and ("Level %s %s"):format(c.level, cname) or "|cff999999Favorite|r")
       elseif c.full then
         r.sub:SetText(("Level %s %s"):format(c.level or "?", cname))
       else
@@ -440,7 +441,7 @@ for i = 1, NROWS do
   r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   r:RegisterForDrag("LeftButton")
 
-  -- Filled tile: class-coloured fill with a coloured strip on the left edge
+  -- Filled tile: class-colored fill with a colored strip on the left edge
   r.fill = r:CreateTexture(nil, "BACKGROUND")
   r.fill:SetAllPoints()
   r.edge = r:CreateTexture(nil, "BORDER")
@@ -542,7 +543,7 @@ function OpenMenu(row)
       { DB.default == k and "Stop filling To by default" or "Fill To field by default", function()
           if DB.default == k then DB.default = nil else DB.default = k; FillDefault() end
         end },
-      { "Remove from Others", function()
+      { "Remove from Favorites", function()
           DB.others[k] = nil
           if DB.default == k then DB.default = nil end
         end },
@@ -589,7 +590,7 @@ function OpenMenu(row)
 end
 
 ---------------------------------------------------------------------------
--- Star beside the To field: favourite a non-alt into "Others"
+-- Star beside the To field: save a player who isn't an alt to Favorites
 ---------------------------------------------------------------------------
 local STAR_TEX = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1"
 
@@ -602,8 +603,8 @@ local function UnitFull(unit)
   return a
 end
 
--- Remember a player's class (for coloured names in the summary), and fill in
--- class and level for a favourite. Used for target, mouseover and group members.
+-- Remember a player's class (for colored names in the summary), and fill in
+-- class and level for a favorite. Used for target, mouseover and group members.
 local function Remember(name, class)
   if type(name) ~= "string" or type(class) ~= "string" or name == "" or class == "" then return end
   if issecretvalue and (issecretvalue(name) or issecretvalue(class)) then return end
@@ -634,7 +635,7 @@ local function AltFor(name)
   end
 end
 
-local function Capitalise(s)
+local function Capitalize(s)
   return (s:gsub("^%l", string.upper):gsub(" %l", string.upper))
 end
 
@@ -663,9 +664,9 @@ star.label.text:SetPoint("CENTER")
 star.label:Hide()
 
 local STAR_TIPS = {
-  empty = "Type a name in the To field, then click to add it to Others",
-  add = "Add %s to Others",
-  fav = "Remove %s from Others",
+  empty = "Type a name in the To field, then click to save it to Favorites",
+  add = "Save %s to Favorites",
+  fav = "Remove %s from Favorites",
   alt = "%s is one of your alts",
 }
 
@@ -710,12 +711,12 @@ star:SetScript("OnClick", function()
   local state, text = StarState()
   if state == "add" then
     local k = OtherKey(text)
-    DB.others[k] = { full = Capitalise(text) }
+    DB.others[k] = { full = Capitalize(text) }
     Learn("target")
-    Print("Added " .. DB.others[k].full .. " to Others.")
+    Print("Saved " .. DB.others[k].full .. " to Favorites.")
   elseif state == "fav" then
     local k = OtherKey(text)
-    Print("Removed " .. (DB.others[k].full or text) .. " from Others.")
+    Print("Removed " .. (DB.others[k].full or text) .. " from Favorites.")
     DB.others[k] = nil
     if DB.default == k then DB.default = nil end
   elseif state == "alt" then
@@ -900,7 +901,7 @@ end
 local function BuildPatterns()
   PATS = {
     { "ah_expired", Pat(AUCTION_EXPIRED_MAIL_SUBJECT) },
-    { "ah_cancelled", Pat(AUCTION_REMOVED_MAIL_SUBJECT) },
+    { "ah_canceled", Pat(AUCTION_REMOVED_MAIL_SUBJECT) },
     { "ah_outbid", Pat(AUCTION_OUTBID_MAIL_SUBJECT) },
     { "ah_sold", Pat(AUCTION_SOLD_MAIL_SUBJECT) },
     { "ah_won", Pat(AUCTION_WON_MAIL_SUBJECT) },
@@ -925,11 +926,11 @@ end
 
 local MONEY_LABEL = {
   ah_sold = "Auction sales", ah_outbid = "Outbid refunds", ah = "Auction house",
-  ah_expired = "Auction house", ah_cancelled = "Auction house", ah_won = "Auction house",
+  ah_expired = "Auction house", ah_canceled = "Auction house", ah_won = "Auction house",
   cod = "COD payments received",
 }
 local ITEM_LABEL = {
-  ah_won = "Won at auction", ah_expired = "Expired auctions", ah_cancelled = "Cancelled auctions",
+  ah_won = "Won at auction", ah_expired = "Expired auctions", ah_canceled = "Canceled auctions",
   ah_sold = "Auction house", ah_outbid = "Auction house", ah = "Auction house",
 }
 
@@ -1102,11 +1103,11 @@ local function MoneyLines(t, out)
   table.sort(labels, function(a, b) return t[a].amt > t[b].amt end)
   for _, l in ipairs(labels) do
     local e = t[l]
-    out[#out + 1] = ("   %s%s: %s"):format(ColourLabel(l), e.n > 1 and (" (" .. e.n .. ")") or "", Coins(e.amt, true))
+    out[#out + 1] = ("   %s%s: %s"):format(ColorLabel(l), e.n > 1 and (" (" .. e.n .. ")") or "", Coins(e.amt, true))
   end
 end
 
--- Item quality from the item cache, else from the link's colour.
+-- Item quality from the item cache, else from the link's color.
 local function Quality(link)
   if GetItemInfo then
     local ok, _, _, q = pcall(GetItemInfo, link)
@@ -1122,7 +1123,7 @@ local function Quality(link)
 end
 
 -- The group an item counts under in the tighter summary:
--- weapons and armour by quality ("Uncommon Weapons"), everything else by type ("Metal & Stone").
+-- weapons and armor by quality ("Uncommon Weapons"), everything else by type ("Metal & Stone").
 local function GroupOf(link)
   local itemType, subType, classID
   if GetItemInfoInstant then
@@ -1172,7 +1173,7 @@ local function ItemLines(t, out, mode)
       table.sort(parts)
     end
     for i = 1, #parts, 6 do
-      out[#out + 1] = ("   %s: %s"):format(ColourLabel(n), table.concat(parts, ", ", i, min(i + 5, #parts)))
+      out[#out + 1] = ("   %s: %s"):format(ColorLabel(n), table.concat(parts, ", ", i, min(i + 5, #parts)))
     end
   end
 end
