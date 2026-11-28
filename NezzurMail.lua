@@ -260,7 +260,7 @@ local BACKDROP = {
 local TEMPLATE = BackdropTemplateMixin and "BackdropTemplate" or nil
 
 local panel = CreateFrame("Frame", "NezzurMailPanel", UIParent, TEMPLATE)
-panel:SetSize(W, 32 + NROWS * ROWH + 32)
+panel:SetSize(W, 32 + NROWS * ROWH + 44) -- 44: room for the three-line hint
 panel:SetFrameStrata("DIALOG")
 panel:SetClampedToScreen(true)
 panel:EnableMouse(true)
@@ -278,7 +278,7 @@ local hint = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 hint:SetPoint("BOTTOMLEFT", 10, 8)
 hint:SetPoint("BOTTOMRIGHT", -10, 8)
 hint:SetJustifyH("LEFT")
-hint:SetText("Click: put in To field\nRight-click: options. Drag pinned.")
+hint:SetText("Log in once on each alt to list it here.\nClick: put in To field\nRight-click: options. Drag pinned.")
 
 local empty = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 empty:SetPoint("TOPLEFT", 10, -66)
