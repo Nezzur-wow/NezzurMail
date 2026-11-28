@@ -4,6 +4,7 @@
 ## Author: Nezzur
 ## Version: @project-version@
 ## Category: Nezzur
+## X-Curse-Project-ID: 1836816
 ## IconTexture: Interface\Icons\INV_Letter_15
 ## SavedVariables: NezzurMailDB
 
