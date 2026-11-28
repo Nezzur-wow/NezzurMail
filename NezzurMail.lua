@@ -866,7 +866,7 @@ local function Num(v) if Secret(v) then return 0 end return tonumber(v) or 0 end
 local function Str(v) if Secret(v) or type(v) ~= "string" then return "" end return v end
 
 local function NewSession()
-  S = { inM = {}, outM = {}, inI = {}, outI = {} }
+  S = { inM = {}, outM = {}, inI = {}, outI = {}, sales = {} }
   seen = {}
   wipe(moneyIn)
   wipe(moneyOut)
@@ -940,6 +940,19 @@ local function ReadMail(i)
   if sender == "" then sender = "?" end
   local e = { sender = sender, subject = subject, money = Num(money), cod = Num(cod), items = {} }
   e.kind = Classify(i, sender, subject)
+  if e.kind == "ah_sold" and GetInboxInvoiceInfo then
+    -- type, item, buyer, bid, buyout, deposit, consignment (the auction house cut), delay, eta h, eta m, count
+    local ok, inv, item, buyer, bid, _, deposit, cut, _, _, _, count = pcall(GetInboxInvoiceInfo, i)
+    if ok and inv == "seller" then
+      item = Str(item)
+      if item == "" then item = subject:match(": (.+)$") or "?" end
+      local okI, link
+      if GetItemInfo then okI, _, link = pcall(GetItemInfo, item) end
+      if not okI or type(link) ~= "string" or Secret(link) then link = nil end
+      e.sale = { item = link or item,
+        buyer = Str(buyer), price = Num(bid), deposit = Num(deposit), cut = Num(cut), count = Num(count) }
+    end
+  end
   if Num(itemCount) > 0 then
     for a = 1, MAXRECV do
       local name, _, _, count = GetInboxItem(i, a)
@@ -1012,6 +1025,15 @@ local function OnTakeMoney(i)
   if e.money <= 0 or seen["m" .. i] then return end
   seen["m" .. i] = true
   Expect(moneyIn, MONEY_LABEL[e.kind] or ("From " .. e.sender), e.money)
+  if e.sale then
+    local r = { t = time(), item = e.sale.item, count = e.sale.count, price = e.sale.price, net = e.money,
+      cut = e.sale.cut, deposit = e.sale.deposit, buyer = e.sale.buyer, char = myName }
+    S.sales[#S.sales + 1] = r
+    local log = DB.sales
+    log[#log + 1] = r
+    while #log > 500 do table.remove(log, 1) end
+    Dbg(("sale: %s x%d for %s (you got %s)"):format(r.item, r.count, Coins(r.price), Coins(r.net)))
+  end
 end
 
 local function OnTakeItem(i, a)
@@ -1178,6 +1200,16 @@ local function ItemLines(t, out, mode)
   end
 end
 
+-- One auction sale: "[Item] x5 sold for 12g (you got 11g 40s) to Buyer"
+local function SaleLine(r, when)
+  local what = r.count > 1 and (r.item .. " x" .. r.count) or r.item
+  local each = r.count > 1 and r.price > 0 and (", " .. Coins(floor(r.price / r.count), true) .. " each") or ""
+  local line = ("   %s%s sold for %s%s"):format(when or "", what, Coins(r.price, true), each)
+  if r.net > 0 and r.net ~= r.price then line = line .. " (you got " .. Coins(r.net, true) .. ")" end
+  if r.buyer and r.buyer ~= "" then line = line .. " to " .. ColorName(r.buyer) end
+  return line
+end
+
 local function Signed(c)
   if c == 0 then return "0" end
   return (c > 0 and "+" or "-") .. Coins(math.abs(c), true)
@@ -1207,6 +1239,10 @@ local function BuildSummary(sess)
     ItemLines(items, out, o.items)
   end
   if hasIn then Section("|cff20ff20Incoming:|r", inT, 1, sess.inM, sess.inI) end
+  if showGold and o.sales and sess.sales and #sess.sales > 0 then
+    out[#out + 1] = "|cffffd100Auction sales:|r"
+    for _, r in ipairs(sess.sales) do out[#out + 1] = SaleLine(r) end
+  end
   if hasOut then Section("|cffff4040Outgoing:|r", outT, -1, sess.outM, sess.outI) end
   if showGold and inT > 0 and outT > 0 then out[#out + 1] = "|cffffd100Net:|r " .. Signed(inT - outT) end
   return out
@@ -1229,6 +1265,20 @@ local function PrintAH()
   out[#out + 1] = "   Sales, won items and expired auctions arrive by mail and show in the mailbox summary."
   DB.lastAH = out
   if DB.opt.ah then for _, l in ipairs(out) do print(l) end end
+end
+
+local function PrintSales(n)
+  local log = DB.sales
+  n = min(tonumber(n) or 20, #log)
+  if n == 0 then Print("No auction sales logged yet. Sales are logged as you collect them from the mailbox."); return end
+  local total = 0
+  Print(("last %d auction sale%s:"):format(n, n == 1 and "" or "s"))
+  for k = #log - n + 1, #log do
+    local r = log[k]
+    total = total + r.price
+    print(SaleLine(r, "|cff999999" .. date("%m/%d %H:%M", r.t) .. "|r  "))
+  end
+  print("   Total: " .. Coins(total, true))
 end
 
 local function PrintLast()
@@ -1259,9 +1309,10 @@ function handlers.ADDON_LOADED(name)
   DB.hidden = DB.hidden or {}
   DB.others = DB.others or {}
   DB.seen = DB.seen or {}
+  DB.sales = DB.sales or {}
   DB.opt = DB.opt or {}
   if DB.summary ~= nil then DB.opt.summary = DB.summary; DB.summary = nil end -- 0.3.x setting
-  for k, v in pairs({ summary = true, ah = true, gold = "detail", items = "names" }) do
+  for k, v in pairs({ summary = true, ah = true, sales = true, gold = "detail", items = "names" }) do
     if DB.opt[k] == nil then DB.opt[k] = v end
   end
 end
@@ -1503,6 +1554,8 @@ do
     function() return DB.opt.summary end, function(v) DB.opt.summary = v end)
   Check("Show a summary when I close the auction house",
     function() return DB.opt.ah end, function(v) DB.opt.ah = v end)
+  Check("List each auction sale and its price in the mailbox summary",
+    function() return DB.opt.sales end, function(v) DB.opt.sales = v end)
 
   Heading("Gold in the mailbox summary")
   Radio("Every source and recipient", "gold", "detail", "Auction sales (6): 140g, To Bank Alt: 50g, Postage: 60c")
@@ -1549,6 +1602,8 @@ SlashCmdList.NEZZURMAIL = function(msg)
   cmd = cmd:lower()
   if cmd == "last" then
     PrintLast()
+  elseif cmd == "sales" then
+    PrintSales(arg)
   elseif cmd == "options" or cmd == "config" or cmd == "o" then
     OpenOptions()
   elseif cmd == "summary" then
@@ -1584,6 +1639,7 @@ SlashCmdList.NEZZURMAIL = function(msg)
     Print("commands:")
     print("   /nmail options  - open the options window")
     print("   /nmail last  - show the last mailbox and auction house summaries")
+    print("   /nmail sales [N]  - show your last N auction sales (20 by default)")
     print("   /nmail summary  - turn the mailbox summary on or off")
     print("   /nmail panel  - hide or show the alt panel")
     print("   /nmail unhide  - show hidden characters again")
