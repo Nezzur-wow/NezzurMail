@@ -1837,7 +1837,8 @@ end)
 ---------------------------------------------------------------------------
 -- Options window (our own frame; not registered with Blizzard's Settings)
 ---------------------------------------------------------------------------
-do
+-- Built inside its own function: the main chunk is close to Lua's 200-local limit.
+;(function()
   -- Laid out like the game's own Options window: title bar, category list on the left,
   -- page title with a divider, label + checkbox rows, red Defaults and Close buttons.
   -- The game's frame templates and textures are used where the client has them.
@@ -2147,7 +2148,7 @@ do
     f:Show()
     OptionsRefresh()
   end
-end
+end)()
 
 ---------------------------------------------------------------------------
 -- Slash commands
