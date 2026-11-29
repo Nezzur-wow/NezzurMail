@@ -1859,6 +1859,15 @@ end)
     if HasAtlas(a) then tex:SetAtlas(a) else tex:SetColorTexture(r, g, b, alpha) end
   end
   local function Font(name, fallback) return _G[name] and name or fallback end
+  -- Give a button an atlas image through a texture object (Forever's buttons have no
+  -- SetNormalAtlas / SetCheckedAtlas methods).
+  local function AtlasTex(btn, layer, atlas, blend)
+    local t = btn:CreateTexture(nil, layer)
+    t:SetAtlas(atlas)
+    t:SetAllPoints()
+    if blend then t:SetBlendMode(blend) end
+    return t
+  end
 
   local f, frameTpl = TryFrame("Frame", "NezzurMailOptions", UIParent,
     { "DefaultPanelFlatTemplate", "BasicFrameTemplateWithInset", "BackdropTemplate" })
@@ -1924,10 +1933,9 @@ end)
     local b = CreateFrame("CheckButton", nil, parent)
     b:SetSize(26, 26)
     if HasAtlas("checkbox-minimal") and HasAtlas("checkmark-minimal") then
-      b:SetNormalAtlas("checkbox-minimal")
-      b:SetPushedAtlas("checkbox-minimal")
-      b:SetCheckedAtlas("checkmark-minimal")
-      b:SetHighlightAtlas("checkbox-minimal", "ADD")
+      b:SetNormalTexture(AtlasTex(b, "ARTWORK", "checkbox-minimal"))
+      b:SetCheckedTexture(AtlasTex(b, "OVERLAY", "checkmark-minimal"))
+      b:SetHighlightTexture(AtlasTex(b, "HIGHLIGHT", "checkbox-minimal", "ADD"))
     else
       b:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
       b:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
@@ -2010,8 +2018,8 @@ end)
       a:SetSize(24, 24)
       local atlas = dir < 0 and "charactercreate-customize-backbutton" or "charactercreate-customize-nextbutton"
       if HasAtlas(atlas) then
-        a:SetNormalAtlas(atlas)
-        a:SetHighlightAtlas(atlas, "ADD")
+        a:SetNormalTexture(AtlasTex(a, "ARTWORK", atlas))
+        a:SetHighlightTexture(AtlasTex(a, "HIGHLIGHT", atlas, "ADD"))
       else
         local pg = dir < 0 and "PrevPage" or "NextPage"
         a:SetNormalTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. pg .. "-Up")
