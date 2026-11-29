@@ -4,6 +4,8 @@
 # ("## 1.2.0", "## 1.2.0-beta1", ...) is compared with the existing tags. If that version
 # has no tag yet, this job creates the tag `v<version>` and publishes it. Otherwise nothing
 # is published. Pushing a `v*` tag by hand (or creating a GitHub release) also publishes.
+# Running the workflow by hand publishes the version at the top of CHANGELOG.md again if
+# its tag is on the current commit (for an upload that didn't go through).
 #
 # Release type comes from the version: "alpha" -> Alpha, "beta" -> Beta, otherwise Release.
 # Free: GitHub Actions costs nothing for public repositories.
@@ -48,6 +50,11 @@ jobs:
             exit 0
           fi
           tag="v$version"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]] && [[ "$(git tag --points-at HEAD)" == *"$tag"* ]]; then
+            echo "Run by hand and $tag is on this commit: publishing it."
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
             echo "$tag is already released: nothing to publish."
             echo "publish=false" >> "$GITHUB_OUTPUT"
@@ -62,4 +69,10 @@ jobs:
 
       - name: Package and upload
         if: steps.version.outputs.publish == 'true'
-        uses: BigWigsMods/packager@v2
+        shell: bash
+        run: |
+          # The packager skips a push to a branch whose commit is already tagged, expecting the
+          # tag to start its own run. A tag pushed by this workflow never starts a run, so the
+          # packager is run here as if started by hand.
+          curl -fsSL https://raw.githubusercontent.com/BigWigsMods/packager/v2/release.sh -o "$RUNNER_TEMP/release.sh"
+          GITHUB_EVENT_NAME=workflow_dispatch bash "$RUNNER_TEMP/release.sh"
