@@ -15,6 +15,9 @@ When you open the **Send Mail** tab, a panel appears to the right of the mailbox
 ### Favorites
 Mail someone often who isn't your alt? Type their name in the To field and click the **star** beside it. They're saved under **Favorites**, and their class and level fill in once you've targeted or moused over them.
 
+### Attach all in one click
+A row of buttons above the panel attaches every stack of one kind from your bags: **Cloth, Leather, Metal & Stone, Herbs, Elemental, Enchanting, Cooking** and **other trade goods**. Each button shows how many stacks you have; it's grayed out when you have none. A letter holds 12 items, so if you have more, send the letter and click again. Soulbound items are skipped.
+
 ### Default recipient
 Pick one character, alt or favorite, to fill the To field automatically whenever you open Send Mail and after each letter you send. It's never filled in with the character you're playing.
 

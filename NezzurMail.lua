@@ -14,6 +14,7 @@ local PREFIX = "|cff3fc7ebNezzur's Mail|r"
 local function Print(msg) print(PREFIX .. ": " .. msg) end
 local Report -- defined with the tracking code; declared here so the UI code can use it
 local OpenOptions, OptionsRefresh -- the options window, defined near the end
+local UpdateAttach -- the attach buttons above the panel, defined after the bag helpers
 
 ---------------------------------------------------------------------------
 -- Helpers
@@ -899,6 +900,215 @@ local function LearnBags()
   end
 end
 
+---------------------------------------------------------------------------
+-- Attach buttons: one row above the panel ("Attach all Cloth", ...)
+---------------------------------------------------------------------------
+do
+  -- Trade goods (item class 7) by subclass. The English subtype names are a fallback
+  -- in case Forever numbers the subclasses differently.
+  local CATS = {
+    { label = "Cloth", sub = 5, names = { Cloth = true }, icon = "Trade_Tailoring" },
+    { label = "Leather", sub = 6, names = { Leather = true }, icon = "INV_Misc_LeatherScrap_03" },
+    { label = "Metal & Stone", sub = 7, names = { ["Metal & Stone"] = true }, icon = "Trade_Mining" },
+    { label = "Herbs", sub = 9, names = { Herb = true, Herbs = true }, icon = "Trade_Herbalism" },
+    { label = "Elemental", sub = 10, names = { Elemental = true }, icon = "Spell_Fire_Fire" },
+    { label = "Enchanting", sub = 12, names = { Enchanting = true }, icon = "Trade_Engraving" },
+    { label = "Cooking", sub = 8, names = { Cooking = true, Meat = true }, icon = "INV_Misc_Food_15" },
+    { label = "Other trade goods", other = true, icon = "INV_Misc_Gear_01" },
+  }
+  local OTHER = CATS[#CATS]
+  local GetInfo = C_Container and C_Container.GetContainerItemInfo or GetContainerItemInfo
+  local NumSlots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
+  local Pickup = C_Container and C_Container.PickupContainerItem or PickupContainerItem
+
+  local function Plain(v) if v ~= nil and not Secret(v) then return v end end
+
+  local function CatOf(link)
+    if type(link) ~= "string" or not GetItemInfoInstant then return end
+    local ok, _, itemType, subType, _, _, classID, subID = pcall(GetItemInfoInstant, link)
+    if not ok then return end
+    itemType, subType, classID, subID = Plain(itemType), Plain(subType), Plain(classID), Plain(subID)
+    if classID ~= 7 and itemType ~= "Trade Goods" and itemType ~= "Tradeskill" then return end
+    for _, c in ipairs(CATS) do
+      if not c.other and (subID == c.sub or (subType and c.names[subType])) then return c end
+    end
+    return OTHER
+  end
+
+  -- link, locked, bound, icon for one bag slot (new table API or the old list of returns)
+  local function SlotInfo(bag, slot)
+    local a, _, locked, _, _, _, link, _, _, _, bound = GetInfo(bag, slot)
+    if type(a) == "table" then
+      a, link, locked, bound = a.iconFileID, a.hyperlink, a.isLocked, a.isBound
+    end
+    return Plain(link), Plain(locked) == true, Plain(bound) == true, Plain(a)
+  end
+
+  -- Every mailable stack of each category in your bags: stacks[cat] = { {bag, slot, locked}, ... }
+  local function ScanBags()
+    local stacks, icons = {}, {}
+    for _, c in ipairs(CATS) do stacks[c] = {} end
+    if not GetInfo or not NumSlots then return stacks, icons end
+    for bag = 0, NUM_BAG_SLOTS or 4 do
+      for slot = 1, NumSlots(bag) or 0 do
+        local ok, link, locked, bound, tex = pcall(SlotInfo, bag, slot)
+        local c = ok and link and not bound and CatOf(link)
+        if c then
+          local t = stacks[c]
+          t[#t + 1] = { bag, slot, locked }
+          icons[c] = icons[c] or tex
+        end
+      end
+    end
+    return stacks, icons
+  end
+
+  local function FreeSendSlot()
+    for i = 1, MAXSEND do if not GetSendMailItem(i) then return i end end
+  end
+
+  local function Stacks(n) return n == 1 and "1 stack" or (n .. " stacks") end
+
+  -- Attach one stack per step, so the game has time to attach each item before the next.
+  local job
+  local runner = CreateFrame("Frame")
+  runner:Hide()
+
+  local function Finish(msg)
+    job = nil
+    runner:Hide()
+    if msg then Print(msg) end
+    UpdateAttach()
+  end
+
+  local function Summary(j, extra)
+    local msg
+    if j.done > 0 then
+      msg = "Attached " .. Stacks(j.done) .. " of " .. j.cat.label .. "."
+      if j.failed > 0 then msg = msg .. " The game refused " .. Stacks(j.failed) .. "." end
+    else
+      msg = "Couldn't attach your " .. j.cat.label .. ": the game refused " .. Stacks(j.failed) .. "."
+    end
+    return extra and (msg .. " " .. extra) or msg
+  end
+
+  runner:SetScript("OnUpdate", function(self, elapsed)
+    self.t = (self.t or 0) + elapsed
+    if self.t < 0.1 then return end
+    self.t = 0
+    local j = job
+    if not j then return self:Hide() end
+    if not (SendMailFrame and SendMailFrame:IsShown()) then return Finish() end
+    if CursorHasItem() then
+      if j.pending then ClearCursor(); j.failed = j.failed + 1; j.pending = nil end -- the game refused it
+      return
+    end
+    if j.pending then j.done = j.done + 1; j.pending = nil end
+    local stacks = ScanBags()
+    local nextOne, left = nil, 0
+    for _, st in ipairs(stacks[j.cat]) do
+      local k = st[1] * 1000 + st[2]
+      if not j.tried[k] and not st[3] then
+        left = left + 1
+        nextOne = nextOne or st
+      end
+    end
+    if not nextOne then return Finish(Summary(j)) end
+    local free = FreeSendSlot()
+    if not free then
+      return Finish(Summary(j, ("The letter is full (%d items): %s left. Send this one, then click again.")
+        :format(MAXSEND, Stacks(left))))
+    end
+    j.tried[nextOne[1] * 1000 + nextOne[2]] = true
+    Pickup(nextOne[1], nextOne[2])
+    if not CursorHasItem() then return end -- couldn't pick it up; try the next one
+    ClickSendMailItemButton(free)
+    j.pending = true
+  end)
+
+  local function Attach(c)
+    if job then return end
+    if not (SendMailFrame and SendMailFrame:IsShown()) then return end
+    if InCombatLockdown and InCombatLockdown() then Print("Can't attach items in combat."); return end
+    if CursorHasItem() then Print("Put down the item on your cursor first."); return end
+    local stacks = ScanBags()
+    local any
+    for _, st in ipairs(stacks[c]) do if not st[3] then any = true end end
+    if not any then Print("No " .. c.label .. " in your bags to attach."); return end
+    if not FreeSendSlot() then Print(("The letter is already full (%d items)."):format(MAXSEND)); return end
+    job = { cat = c, tried = {}, done = 0, failed = 0 }
+    runner.t = 1
+    runner:Show()
+  end
+
+  local SIZE, GAP = 26, 2
+  local strip = CreateFrame("Frame", "NezzurMailAttach", panel, TEMPLATE)
+  strip:SetSize(W, SIZE + 12)
+  strip:SetPoint("BOTTOMLEFT", panel, "TOPLEFT", 0, 2)
+  if strip.SetBackdrop then
+    strip:SetBackdrop(BACKDROP)
+    strip:SetBackdropColor(0, 0, 0, 0.9)
+  end
+
+  -- Own hover label (we never write to GameTooltip)
+  local label = CreateFrame("Frame", nil, strip, TEMPLATE)
+  label:SetFrameStrata("TOOLTIP")
+  if label.SetBackdrop then
+    label:SetBackdrop(BACKDROP)
+    label:SetBackdropColor(0, 0, 0, 0.95)
+  end
+  label.text = label:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  label.text:SetPoint("CENTER")
+  label.text:SetJustifyH("LEFT")
+  label:Hide()
+
+  local buttons = {}
+  local x0 = floor((W - (#CATS * SIZE + (#CATS - 1) * GAP)) / 2)
+  for i, c in ipairs(CATS) do
+    local b = CreateFrame("Button", nil, strip)
+    b:SetSize(SIZE, SIZE)
+    b:SetPoint("LEFT", x0 + (i - 1) * (SIZE + GAP), 0)
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetAllPoints()
+    b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    b.count = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+    b.count:SetPoint("BOTTOMRIGHT", -1, 1)
+    b.cat, b.n = c, 0
+    b:SetScript("OnClick", function() Attach(c) end)
+    b:SetScript("OnEnter", function(self)
+      if self.n > 0 then
+        label.text:SetText(("Attach all %s\n|cffaaaaaa%s in your bags, up to %d items per letter|r")
+          :format(c.label, Stacks(self.n), MAXSEND))
+      else
+        label.text:SetText("|cffaaaaaaNo " .. c.label .. " in your bags|r")
+      end
+      label:SetSize(label.text:GetStringWidth() + 16, label.text:GetStringHeight() + 12)
+      label:ClearAllPoints()
+      label:SetPoint("BOTTOMLEFT", self, "TOPLEFT", 0, 4)
+      label:Show()
+    end)
+    b:SetScript("OnLeave", function() label:Hide() end)
+    buttons[i] = b
+  end
+
+  -- Refresh icons and stack counts (on panel show and whenever your bags change).
+  UpdateAttach = function()
+    if not strip:IsVisible() then return end
+    local stacks, icons = ScanBags()
+    for _, b in ipairs(buttons) do
+      local n = 0
+      for _, st in ipairs(stacks[b.cat]) do if not st[3] then n = n + 1 end end -- locked = already attached
+      b.n = n
+      b.icon:SetTexture(icons[b.cat] or ("Interface\\Icons\\" .. b.cat.icon))
+      b.icon:SetDesaturated(n == 0)
+      b.icon:SetAlpha(n == 0 and 0.45 or 1)
+      b.count:SetText(n > 0 and n or "")
+    end
+  end
+  panel:HookScript("OnShow", function() UpdateAttach() end)
+end
+
 local function NewSession()
   S = { inM = {}, outM = {}, inI = {}, outI = {}, sales = {} }
   seen = {}
@@ -1475,6 +1685,7 @@ end
 
 function handlers.BAG_UPDATE_DELAYED()
   if ah then LearnBags() end -- items moved into your bags while the auction house is open
+  if UpdateAttach then UpdateAttach() end
 end
 
 function handlers.PLAYER_MONEY()
