@@ -914,12 +914,13 @@ do
     { label = "Leather", sub = 6, names = { Leather = true }, icon = "INV_Misc_LeatherScrap_03" },
     { label = "Metal & Stone", sub = 7, names = { ["Metal & Stone"] = true }, icon = "Trade_Mining" },
     { label = "Herbs", sub = 9, names = { Herb = true, Herbs = true }, icon = "Trade_Herbalism" },
-    { label = "Elemental", sub = 10, names = { Elemental = true }, icon = "Spell_Fire_Fire" },
     { label = "Enchanting", sub = 12, names = { Enchanting = true }, icon = "Trade_Engraving" },
     { label = "Cooking", sub = 8, names = { Cooking = true, Meat = true }, icon = "INV_Misc_Food_15" },
     { label = "Other trade goods", other = true, icon = "INV_Misc_Gear_01" },
+    -- Anything at all that isn't soulbound (gear, potions, junk, trade goods ...).
+    { label = "unbound items", tip = "Attach everything that isn't soulbound", all = true, icon = "INV_Misc_Bag_08", fixedIcon = true },
   }
-  local OTHER = CATS[#CATS]
+  local OTHER, ALL = CATS[#CATS - 1], CATS[#CATS]
   local GetInfo = C_Container and C_Container.GetContainerItemInfo or GetContainerItemInfo
   local NumSlots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
   local Pickup = C_Container and C_Container.PickupContainerItem or PickupContainerItem
@@ -933,7 +934,7 @@ do
     itemType, subType, classID, subID = Plain(itemType), Plain(subType), Plain(classID), Plain(subID)
     if classID ~= 7 and itemType ~= "Trade Goods" and itemType ~= "Tradeskill" then return end
     for _, c in ipairs(CATS) do
-      if not c.other and (subID == c.sub or (subType and c.names[subType])) then return c end
+      if c.sub and (subID == c.sub or (subType and c.names[subType])) then return c end
     end
     return OTHER
   end
@@ -955,11 +956,15 @@ do
     for bag = 0, NUM_BAG_SLOTS or 4 do
       for slot = 1, NumSlots(bag) or 0 do
         local ok, link, locked, bound, tex = pcall(SlotInfo, bag, slot)
-        local c = ok and link and not bound and CatOf(link)
-        if c then
-          local t = stacks[c]
+        if ok and link and not bound then
+          local c = CatOf(link)
+          if c then
+            local t = stacks[c]
+            t[#t + 1] = { bag, slot, locked }
+            icons[c] = icons[c] or tex
+          end
+          local t = stacks[ALL]
           t[#t + 1] = { bag, slot, locked }
-          icons[c] = icons[c] or tex
         end
       end
     end
@@ -1081,8 +1086,8 @@ do
     b:SetScript("OnClick", function() Attach(c) end)
     b:SetScript("OnEnter", function(self)
       if self.n > 0 then
-        label.text:SetText(("Attach all %s\n|cffaaaaaa%s in your bags, up to %d items per letter|r")
-          :format(c.label, Stacks(self.n), MAXSEND))
+        label.text:SetText(("%s\n|cffaaaaaa%s in your bags, up to %d items per letter|r")
+          :format(c.tip or ("Attach all " .. c.label), Stacks(self.n), MAXSEND))
       else
         label.text:SetText("|cffaaaaaaNo " .. c.label .. " in your bags|r")
       end
@@ -1103,7 +1108,7 @@ do
       local n = 0
       for _, st in ipairs(stacks[b.cat]) do if not st[3] then n = n + 1 end end -- locked = already attached
       b.n = n
-      b.icon:SetTexture(icons[b.cat] or ("Interface\\Icons\\" .. b.cat.icon))
+      b.icon:SetTexture((not b.cat.fixedIcon and icons[b.cat]) or ("Interface\\Icons\\" .. b.cat.icon))
       b.icon:SetDesaturated(n == 0)
       b.icon:SetAlpha(n == 0 and 0.45 or 1)
       b.count:SetText(n > 0 and n or "")
