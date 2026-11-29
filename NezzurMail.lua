@@ -906,6 +906,23 @@ end
 ---------------------------------------------------------------------------
 -- Attach buttons: one row above the panel ("Attach all Cloth", ...)
 ---------------------------------------------------------------------------
+-- What the "unbound items" button may attach, chosen in Options (DB.opt.unbound[key]).
+local UNBOUND_KINDS = {
+  { key = "gear", label = "BoE gear", on = true },
+  { key = "trade", label = "Trade goods", on = true },
+  { key = "recipes", label = "Recipes", on = true },
+  { key = "gems", label = "Gems", on = true },
+  { key = "bags", label = "Bags", on = true },
+  { key = "crates", label = "Crates and lockboxes", on = true },
+  { key = "food", label = "Food and drink", on = false },
+  { key = "potions", label = "Potions and flasks", on = false },
+  { key = "consumables", label = "Other consumables", on = false },
+  { key = "tools", label = "Profession tools", on = false },
+  { key = "quest", label = "Quest items", on = false },
+  { key = "junk", label = "Junk (gray items)", on = false },
+  { key = "other", label = "Everything else", on = true },
+}
+
 do
   -- Trade goods (item class 7) by subclass. The English subtype names are a fallback
   -- in case Forever numbers the subclasses differently.
@@ -918,7 +935,7 @@ do
     { label = "Cooking", sub = 8, names = { Cooking = true, Meat = true }, icon = "INV_Misc_Food_15" },
     { label = "Other trade goods", other = true, icon = "INV_Misc_Gear_01" },
     -- Anything at all that isn't soulbound (gear, potions, junk, trade goods ...).
-    { label = "unbound items", tip = "Attach everything that isn't soulbound", all = true, icon = "INV_Misc_Bag_08", fixedIcon = true },
+    { label = "unbound items", tip = "Attach everything that isn't soulbound", tip2 = "Right-click: choose what's included", all = true, icon = "INV_Misc_Bag_08", fixedIcon = true },
   }
   local OTHER, ALL = CATS[#CATS - 1], CATS[#CATS]
   local GetInfo = C_Container and C_Container.GetContainerItemInfo or GetContainerItemInfo
@@ -939,13 +956,58 @@ do
     return OTHER
   end
 
-  -- link, locked, bound, icon for one bag slot (new table API or the old list of returns)
-  local function SlotInfo(bag, slot)
-    local a, _, locked, _, _, _, link, _, _, _, bound = GetInfo(bag, slot)
-    if type(a) == "table" then
-      a, link, locked, bound = a.iconFileID, a.hyperlink, a.isLocked, a.isBound
+  -- Profession tools: by item ID, and by name for any we've missed.
+  local TOOL_IDS = {}
+  for _, id in ipairs({ 2901, 756, 778, 1819, 1893, 1959, 9465, 20723, -- mining picks
+    5956, 7005, 12709, 19901, 6219, 10498, 4471, 5060, 9149, -- hammer, skinning knives, spanners, tinder, thieves' tools, stone
+    6218, 6339, 11130, 11145, 16207, -- enchanting rods
+    6256, 6365, 6366, 6367, 12225, 19022, 19970 }) do TOOL_IDS[id] = true end -- fishing poles
+  local TOOL_NAMES = { "Mining Pick", " Pick$", "Blacksmith Hammer", "Skinning Knife", "Spanner",
+    "^Runed .+ Rod$", "Fishing Pole", "Flint and Tinder", "Thieves' Tools" }
+  local CRATE_NAMES = { "Crate", "Lockbox", "Lock Box", "Strongbox", "Junkbox", "Footlocker", "Coffer", "Chest$", "Trunk", "Cache" }
+  local function Matches(name, list)
+    if not name then return end
+    for _, pat in ipairs(list) do if name:find(pat) then return true end end
+  end
+
+  -- Which UNBOUND_KINDS entry an item belongs to.
+  local function KindOf(link, itemID, quality, hasLoot)
+    local name = link:match("%[(.-)%]")
+    local itemType, subType, classID, subID
+    if GetItemInfoInstant then
+      local ok, _, t, st, _, _, cid, sid = pcall(GetItemInfoInstant, link)
+      if ok then itemType, subType, classID, subID = Plain(t), Plain(st), Plain(cid), Plain(sid) end
     end
-    return Plain(link), Plain(locked) == true, Plain(bound) == true, Plain(a)
+    if TOOL_IDS[itemID] or Matches(name, TOOL_NAMES) then return "tools" end
+    if quality == 0 then return "junk" end
+    if classID == 12 or itemType == "Quest" then return "quest" end
+    local gear = classID == 2 or classID == 4
+    if hasLoot or (not gear and Matches(name, CRATE_NAMES)) then return "crates" end
+    if gear then return "gear" end
+    if classID == 9 then return "recipes" end
+    if classID == 3 then return "gems" end
+    if classID == 1 then return "bags" end
+    if classID == 7 or classID == 5 then return "trade" end
+    if classID == 0 then
+      if subID == 5 or subType == "Food & Drink" then return "food" end
+      if subID == 1 or subID == 2 or subID == 3 or subType == "Potion" or subType == "Elixir" or subType == "Flask" then
+        return "potions"
+      end
+      return "consumables"
+    end
+    return "other"
+  end
+
+  -- link, locked, bound, icon, quality, hasLoot, itemID for one bag slot
+  -- (new table API or the old list of returns)
+  local function SlotInfo(bag, slot)
+    local a, _, locked, quality, _, loot, link, _, _, itemID, bound = GetInfo(bag, slot)
+    if type(a) == "table" then
+      local t = a
+      return Plain(t.hyperlink), Plain(t.isLocked) == true, Plain(t.isBound) == true, Plain(t.iconFileID),
+        Plain(t.quality), Plain(t.hasLoot) == true, Plain(t.itemID)
+    end
+    return Plain(link), Plain(locked) == true, Plain(bound) == true, Plain(a), Plain(quality), Plain(loot) == true, Plain(itemID)
   end
 
   -- Every mailable stack of each category in your bags: stacks[cat] = { {bag, slot, locked}, ... }
@@ -955,7 +1017,7 @@ do
     if not GetInfo or not NumSlots then return stacks, icons end
     for bag = 0, NUM_BAG_SLOTS or 4 do
       for slot = 1, NumSlots(bag) or 0 do
-        local ok, link, locked, bound, tex = pcall(SlotInfo, bag, slot)
+        local ok, link, locked, bound, tex, quality, loot, itemID = pcall(SlotInfo, bag, slot)
         if ok and link and not bound then
           local c = CatOf(link)
           if c then
@@ -963,8 +1025,12 @@ do
             t[#t + 1] = { bag, slot, locked }
             icons[c] = icons[c] or tex
           end
-          local t = stacks[ALL]
-          t[#t + 1] = { bag, slot, locked }
+          local inc = DB.opt.unbound
+          local okK, kind = pcall(KindOf, link, itemID, quality, loot)
+          if okK and inc and inc[kind] then
+            local t = stacks[ALL]
+            t[#t + 1] = { bag, slot, locked }
+          end
         end
       end
     end
@@ -1083,14 +1149,24 @@ do
     b.count = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
     b.count:SetPoint("BOTTOMRIGHT", -1, 1)
     b.cat, b.n = c, 0
-    b:SetScript("OnClick", function() Attach(c) end)
-    b:SetScript("OnEnter", function(self)
-      if self.n > 0 then
-        label.text:SetText(("%s\n|cffaaaaaa%s in your bags, up to %d items per letter|r")
-          :format(c.tip or ("Attach all " .. c.label), Stacks(self.n), MAXSEND))
+    if c.all then b:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+    b:SetScript("OnClick", function(_, btn)
+      if btn == "RightButton" then
+        if OpenOptions then OpenOptions() end
       else
-        label.text:SetText("|cffaaaaaaNo " .. c.label .. " in your bags|r")
+        Attach(c)
       end
+    end)
+    b:SetScript("OnEnter", function(self)
+      local text
+      if self.n > 0 then
+        text = ("%s\n|cffaaaaaa%s in your bags, up to %d items per letter|r")
+          :format(c.tip or ("Attach all " .. c.label), Stacks(self.n), MAXSEND)
+      else
+        text = "|cffaaaaaaNo " .. c.label .. " in your bags|r"
+      end
+      if c.tip2 then text = text .. "\n|cffaaaaaa" .. c.tip2 .. "|r" end
+      label.text:SetText(text)
       label:SetSize(label.text:GetStringWidth() + 16, label.text:GetStringHeight() + 12)
       label:ClearAllPoints()
       label:SetPoint("BOTTOMLEFT", self, "TOPLEFT", 0, 4)
@@ -1562,6 +1638,10 @@ function handlers.ADDON_LOADED(name)
   for k, v in pairs({ summary = true, ah = true, sales = true, gold = "detail", items = "names" }) do
     if DB.opt[k] == nil then DB.opt[k] = v end
   end
+  DB.opt.unbound = DB.opt.unbound or {}
+  for _, k in ipairs(UNBOUND_KINDS) do
+    if DB.opt.unbound[k.key] == nil then DB.opt.unbound[k.key] = k.on end
+  end
 end
 
 local guildScanned = 0
@@ -1820,6 +1900,28 @@ do
   Radio("Grouped by type", "items", "grouped", "4x Uncommon Weapons, 55x Metal & Stone, 20x Cloth")
   Radio("Number of items only", "items", "count", "79 items")
   Radio("Don't show items", "items", "hide")
+
+  Heading("The \"unbound items\" attach button includes")
+  do
+    local top = y
+    for i, k in ipairs(UNBOUND_KINDS) do
+      local col, row = (i - 1) % 2, floor((i - 1) / 2)
+      local b = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
+      b:SetSize(22, 22)
+      b:SetPoint("TOPLEFT", 14 + col * 180, top - row * 22 + 4)
+      local l = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      l:SetPoint("LEFT", b, "RIGHT", 2, 1)
+      l:SetText(k.label)
+      b:SetScript("OnClick", function(self)
+        DB.opt.unbound[k.key] = self:GetChecked() and true or false
+        if UpdateAttach then UpdateAttach() end
+        OptionsRefresh()
+      end)
+      b.update = function() b:SetChecked(DB.opt.unbound[k.key] and true or false) end
+      controls[#controls + 1] = b
+    end
+    y = top - floor((#UNBOUND_KINDS + 1) / 2) * 22 - 4
+  end
 
   Heading("Other")
   Check("Debug messages in chat",
