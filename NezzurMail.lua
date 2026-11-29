@@ -1838,223 +1838,304 @@ end)
 -- Options window (our own frame; not registered with Blizzard's Settings)
 ---------------------------------------------------------------------------
 do
-  -- Standard dialog look: gold dialog border, opaque dark background, header plate.
-  local DIALOG_BACKDROP = {
-    bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-    edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-    tile = true, tileSize = 32, edgeSize = 32,
-    insets = { left = 11, right = 12, top = 12, bottom = 11 },
-  }
-  local f = CreateFrame("Frame", "NezzurMailOptions", UIParent, TEMPLATE)
-  f:SetWidth(400)
+  -- Laid out like the game's own Options window: title bar, category list on the left,
+  -- page title with a divider, label + checkbox rows, red Defaults and Close buttons.
+  -- The game's frame templates and textures are used where the client has them.
+  local WIN_W, WIN_H, SIDE_W = 700, 470, 180
+
+  local function TryFrame(kind, name, parent, templates)
+    for _, tpl in ipairs(templates) do
+      local ok, fr = pcall(CreateFrame, kind, name, parent, tpl)
+      if ok and fr then return fr, tpl end
+      if name then name = name .. "_" end
+    end
+    return CreateFrame(kind, name, parent), nil
+  end
+  local function HasAtlas(a)
+    return C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(a) ~= nil
+  end
+  local function Atlas(tex, a, r, g, b, alpha)
+    if HasAtlas(a) then tex:SetAtlas(a) else tex:SetColorTexture(r, g, b, alpha) end
+  end
+  local function Font(name, fallback) return _G[name] and name or fallback end
+
+  local f, frameTpl = TryFrame("Frame", "NezzurMailOptions", UIParent,
+    { "DefaultPanelFlatTemplate", "BasicFrameTemplateWithInset", "BackdropTemplate" })
+  f:SetSize(WIN_W, WIN_H)
   f:SetPoint("CENTER")
   f:SetFrameStrata("DIALOG")
+  f:SetToplevel(true)
   f:SetClampedToScreen(true)
   f:EnableMouse(true)
   f:SetMovable(true)
   f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", f.StartMoving)
   f:SetScript("OnDragStop", f.StopMovingOrSizing)
-  local under = f:CreateTexture(nil, "BACKGROUND", nil, -8) -- makes the background fully opaque
-  under:SetPoint("TOPLEFT", 11, -12)
-  under:SetPoint("BOTTOMRIGHT", -12, 11)
-  under:SetColorTexture(0.06, 0.06, 0.07, 1)
-  if f.SetBackdrop then
-    f:SetBackdrop(DIALOG_BACKDROP)
-    f:SetBackdropColor(1, 1, 1, 1)
+  local under = f:CreateTexture(nil, "BACKGROUND", nil, -8) -- keeps the window fully opaque
+  under:SetPoint("TOPLEFT", 4, -4)
+  under:SetPoint("BOTTOMRIGHT", -4, 4)
+  under:SetColorTexture(0.05, 0.05, 0.06, 1)
+  if frameTpl == "BackdropTemplate" then -- no panel template in this client: plain dialog border
+    f:SetBackdrop({ edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border", edgeSize = 32,
+      insets = { left = 11, right = 12, top = 12, bottom = 11 } })
   end
   f:Hide()
 
-  local header = f:CreateTexture(nil, "ARTWORK")
-  header:SetTexture("Interface\\DialogFrame\\UI-DialogBox-Header")
-  header:SetSize(300, 64)
-  header:SetPoint("TOP", 0, 12)
-  local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  title:SetPoint("TOP", header, "TOP", 0, -14)
-  title:SetText("Nezzur's Mail options")
+  -- Title in the template's title bar, else our own.
+  local titled
+  if f.SetTitle then titled = pcall(f.SetTitle, f, "Nezzur's Mail") end
+  if not titled then
+    local tt = f.TitleText or (f.TitleContainer and f.TitleContainer.TitleText)
+    if not tt then
+      tt = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+      tt:SetPoint("TOP", 0, -6)
+    end
+    tt:SetText("Nezzur's Mail")
+  end
+  if not rawget(f, "CloseButton") then
+    local x = TryFrame("Button", nil, f, { "UIPanelCloseButtonDefaultAnchors", "UIPanelCloseButton" })
+    x:SetPoint("TOPRIGHT", 1, 0)
+  end
 
-  local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-  close:SetPoint("TOPRIGHT", -4, -4)
+  -- Inset areas: category list and page.
+  local function Inset(l, t, r, b)
+    local fr = TryFrame("Frame", nil, f, { "InsetFrameTemplate" })
+    fr:SetPoint("TOPLEFT", l, t)
+    fr:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", r, b)
+    local bg = fr:CreateTexture(nil, "BACKGROUND", nil, -7)
+    bg:SetAllPoints()
+    bg:SetColorTexture(0, 0, 0, 0.35)
+    return fr
+  end
+  local side = Inset(10, -30, 10 + SIDE_W, 40)
+  local content = Inset(16 + SIDE_W, -30, WIN_W - 10, 40)
 
-  local controls = {}
-  local pages, page, y = {}, nil, 0
-  local TOP = -36
+  local closeBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  closeBtn:SetSize(110, 22)
+  closeBtn:SetPoint("BOTTOMRIGHT", -12, 12)
+  closeBtn:SetText(CLOSE or "Close")
+  closeBtn:SetScript("OnClick", function() f:Hide() end)
 
-  local function Page()
-    page = CreateFrame("Frame", nil, f)
-    page:SetPoint("TOPLEFT")
-    page:SetPoint("BOTTOMRIGHT")
+  local controls, pages, page, y = {}, {}, nil, 0
+  local LABEL_X, BOX_X, STEP_X, ROW = 28, 330, 150, 30
+
+  local function Checkbox(parent)
+    local b = CreateFrame("CheckButton", nil, parent)
+    b:SetSize(26, 26)
+    if HasAtlas("checkbox-minimal") and HasAtlas("checkmark-minimal") then
+      b:SetNormalAtlas("checkbox-minimal")
+      b:SetPushedAtlas("checkbox-minimal")
+      b:SetCheckedAtlas("checkmark-minimal")
+      b:SetHighlightAtlas("checkbox-minimal", "ADD")
+    else
+      b:SetNormalTexture("Interface\\Buttons\\UI-CheckBox-Up")
+      b:SetPushedTexture("Interface\\Buttons\\UI-CheckBox-Down")
+      b:SetCheckedTexture("Interface\\Buttons\\UI-CheckBox-Check")
+      b:SetHighlightTexture("Interface\\Buttons\\UI-CheckBox-Highlight", "ADD")
+    end
+    return b
+  end
+
+  local function Page(title, defaults)
+    page = CreateFrame("Frame", nil, content)
+    page:SetAllPoints()
     page:Hide()
+    page.title = title
     pages[#pages + 1] = page
-    y = TOP
-    page.height = 0
+    local h = page:CreateFontString(nil, "OVERLAY", Font("GameFontHighlightHuge", "GameFontHighlightLarge"))
+    h:SetPoint("TOPLEFT", 18, -16)
+    h:SetText(title)
+    local line = page:CreateTexture(nil, "ARTWORK")
+    line:SetPoint("TOPLEFT", 14, -46)
+    line:SetPoint("TOPRIGHT", -14, -46)
+    line:SetHeight(HasAtlas("Options_HorizontalDivider") and 2 or 1)
+    Atlas(line, "Options_HorizontalDivider", 0.6, 0.6, 0.6, 0.35)
+    if defaults then
+      local d = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
+      d:SetSize(110, 22)
+      d:SetPoint("TOPRIGHT", -14, -14)
+      d:SetText(DEFAULTS or "Defaults")
+      d:SetScript("OnClick", function()
+        defaults()
+        if UpdateAttach then UpdateAttach() end
+        OptionsRefresh()
+      end)
+    end
+    y = -60
   end
-  local function EndPage() page.height = -y end
 
-  local function Heading(text)
-    y = y - 6
-    local fs = page:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    fs:SetPoint("TOPLEFT", 22, y)
+  local function Section(text)
+    y = y - 8
+    local fs = page:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+    fs:SetPoint("TOPLEFT", 18, y)
     fs:SetText(text)
-    y = y - 20
+    y = y - 30
   end
 
-  local function Check(text, get, set)
-    local b = CreateFrame("CheckButton", nil, page, "UICheckButtonTemplate")
-    b:SetSize(24, 24)
-    b:SetPoint("TOPLEFT", 20, y + 4)
-    local l = page:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    l:SetPoint("LEFT", b, "RIGHT", 2, 1)
+  -- A row: label on the left, checkbox in the column (col 1/2 = two-column grid).
+  local function CheckRow(text, get, set, col)
+    local lx, bx = LABEL_X, BOX_X
+    if col then lx, bx = col == 1 and 28 or 262, col == 1 and 208 or 442 end
+    local l = page:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    l:SetPoint("TOPLEFT", lx, y - 6)
     l:SetText(text)
+    local b = Checkbox(page)
+    b:SetPoint("TOPLEFT", bx, y)
     b:SetScript("OnClick", function(self)
       set(self:GetChecked() and true or false)
+      if UpdateAttach then UpdateAttach() end
       OptionsRefresh()
     end)
     b.update = function() b:SetChecked(get() and true or false) end
     controls[#controls + 1] = b
-    y = y - 26
+    if not col or col == 2 then y = y - ROW end
   end
 
-  local function Radio(text, key, value, example)
-    local b = CreateFrame("CheckButton", nil, page, "UIRadioButtonTemplate")
-    b:SetSize(16, 16)
-    b:SetPoint("TOPLEFT", 32, y)
-    local l = page:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    l:SetPoint("LEFT", b, "RIGHT", 4, 0)
+  -- A choice with arrows on each side, like the game's own selectors; example underneath.
+  local function Stepper(text, key, choices)
+    local l = page:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    l:SetPoint("TOPLEFT", LABEL_X, y - 6)
     l:SetText(text)
-    y = y - 20
-    if example then
-      local e = page:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-      e:SetPoint("TOPLEFT", 54, y + 2)
-      e:SetText("e.g. " .. example)
-      y = y - 14
+    local box = CreateFrame("Frame", nil, page)
+    box:SetSize(200, 24)
+    box:SetPoint("TOPLEFT", STEP_X, y - 1)
+    local bg = box:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    Atlas(bg, "charactercreate-customize-dropdownbox", 0.15, 0.15, 0.17, 1)
+    local value = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    value:SetPoint("CENTER")
+    local function Arrow(dir)
+      local a = CreateFrame("Button", nil, page)
+      a:SetSize(24, 24)
+      local atlas = dir < 0 and "charactercreate-customize-backbutton" or "charactercreate-customize-nextbutton"
+      if HasAtlas(atlas) then
+        a:SetNormalAtlas(atlas)
+        a:SetHighlightAtlas(atlas, "ADD")
+      else
+        local pg = dir < 0 and "PrevPage" or "NextPage"
+        a:SetNormalTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. pg .. "-Up")
+        a:SetPushedTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. pg .. "-Down")
+        a:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+      end
+      a:SetScript("OnClick", function()
+        local idx = 1
+        for i, c in ipairs(choices) do if DB.opt[key] == c[1] then idx = i end end
+        idx = (idx - 1 + dir) % #choices + 1
+        DB.opt[key] = choices[idx][1]
+        OptionsRefresh()
+      end)
+      return a
     end
-    b:SetScript("OnClick", function()
-      DB.opt[key] = value
-      OptionsRefresh()
-    end)
-    b.update = function() b:SetChecked(DB.opt[key] == value) end
-    controls[#controls + 1] = b
+    Arrow(-1):SetPoint("RIGHT", box, "LEFT", -2, 0)
+    Arrow(1):SetPoint("LEFT", box, "RIGHT", 2, 0)
+    local ex = page:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    ex:SetPoint("TOPLEFT", LABEL_X, y - 32)
+    ex:SetPoint("RIGHT", page, "RIGHT", -18, 0)
+    ex:SetJustifyH("LEFT")
+    controls[#controls + 1] = { update = function()
+      for _, c in ipairs(choices) do
+        if DB.opt[key] == c[1] then
+          value:SetText(c[2])
+          ex:SetText(c[3] and ("e.g. " .. c[3]) or "")
+        end
+      end
+    end }
+    y = y - 58
   end
 
   local function Button(text, width, onClick)
     local b = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
-    b:SetSize(width, 24)
-    b:SetPoint("TOPLEFT", 22, y - 8)
+    b:SetSize(width, 22)
+    b:SetPoint("TOPLEFT", LABEL_X - 4, y - 10)
     b:SetText(text)
     b:SetScript("OnClick", onClick)
-    y = y - 40
+    y = y - 42
   end
 
-  -- Tab 1: what is shown in chat
-  Page()
-  Heading("Show in chat")
-  Check("A summary when I close the mailbox",
+  -- Chat
+  Page("Chat", function() DB.opt.summary, DB.opt.ah, DB.opt.sales = true, true, true end)
+  Section("Show in chat")
+  CheckRow("Summary when I close the mailbox",
     function() return DB.opt.summary end, function(v) DB.opt.summary = v end)
-  Check("A summary when I close the auction house",
+  CheckRow("Summary when I close the auction house",
     function() return DB.opt.ah end, function(v) DB.opt.ah = v end)
-  Check("Each auction sale and its price as I collect it",
+  CheckRow("Each auction sale as I collect it",
     function() return DB.opt.sales end, function(v) DB.opt.sales = v end)
   Button("Show last summary", 170, function() PrintLast() end)
-  EndPage()
 
-  -- Tab 2: how much detail the mailbox summary has
-  Page()
-  Heading("Gold in the mailbox summary")
-  Radio("Every source and recipient", "gold", "detail", "Auction sales (6): 140g, To Bank Alt: 50g, Postage: 60c")
-  Radio("Totals only", "gold", "total", "Incoming: +152g 30s   Outgoing: -50g 60c")
-  Radio("Don't show gold", "gold", "hide")
-  Heading("Items in the mailbox summary")
-  Radio("Every item by name", "items", "names", "[Linen Cloth] x20, [Copper Ore] x55, [Bronze Axe]")
-  Radio("Grouped by type", "items", "grouped", "4x Uncommon Weapons, 55x Metal & Stone, 20x Cloth")
-  Radio("Number of items only", "items", "count", "79 items")
-  Radio("Don't show items", "items", "hide")
-  EndPage()
+  -- Summary detail
+  Page("Summary detail", function() DB.opt.gold, DB.opt.items = "detail", "names" end)
+  Section("Mailbox summary")
+  Stepper("Gold", "gold", {
+    { "detail", "Every source", "Auction sales (6): 140g, To Bank Alt: 50g, Postage: 60c" },
+    { "total", "Totals only", "Incoming: +152g 30s   Outgoing: -50g 60c" },
+    { "hide", "Don't show" },
+  })
+  Stepper("Items", "items", {
+    { "names", "Every item by name", "[Linen Cloth] x20, [Copper Ore] x55, [Bronze Axe]" },
+    { "grouped", "Grouped by type", "4x Uncommon Weapons, 55x Metal & Stone, 20x Cloth" },
+    { "count", "Number of items", "79 items" },
+    { "hide", "Don't show" },
+  })
 
-  -- Tab 3: the attach buttons above the panel
-  Page()
-  Heading("Attach buttons")
-  Check("Include items in my reagent bag",
-    function() return DB.opt.reagentBag end,
-    function(v) DB.opt.reagentBag = v; if UpdateAttach then UpdateAttach() end end)
-  Heading("The \"unbound items\" button includes")
-  do
-    local top = y
-    for i, k in ipairs(UNBOUND_KINDS) do
-      local col, row = (i - 1) % 2, floor((i - 1) / 2)
-      local b = CreateFrame("CheckButton", nil, page, "UICheckButtonTemplate")
-      b:SetSize(22, 22)
-      b:SetPoint("TOPLEFT", 20 + col * 180, top - row * 22 + 4)
-      local l = page:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-      l:SetPoint("LEFT", b, "RIGHT", 2, 1)
-      l:SetText(k.label)
-      b:SetScript("OnClick", function(self)
-        DB.opt.unbound[k.key] = self:GetChecked() and true or false
-        if UpdateAttach then UpdateAttach() end
-        OptionsRefresh()
-      end)
-      b.update = function() b:SetChecked(DB.opt.unbound[k.key] and true or false) end
-      controls[#controls + 1] = b
-    end
-    y = top - floor((#UNBOUND_KINDS + 1) / 2) * 22 - 4
+  -- Attaching
+  Page("Attaching", function()
+    DB.opt.reagentBag = true
+    for _, k in ipairs(UNBOUND_KINDS) do DB.opt.unbound[k.key] = k.on end
+  end)
+  CheckRow("Include items in my reagent bag",
+    function() return DB.opt.reagentBag end, function(v) DB.opt.reagentBag = v end)
+  Section("\"Unbound items\" button includes")
+  for i, k in ipairs(UNBOUND_KINDS) do
+    CheckRow(k.label, function() return DB.opt.unbound[k.key] end,
+      function(v) DB.opt.unbound[k.key] = v end, (i - 1) % 2 + 1)
   end
-  EndPage()
 
-  -- Tab 4: everything else
-  Page()
-  Heading("General")
-  Check("Show the alt panel beside the Send Mail tab",
+  -- General
+  Page("General", function() DB.panelHidden, DB.debug = nil, nil end)
+  CheckRow("Show the alt panel beside Send Mail",
     function() return not DB.panelHidden end, function(v) DB.panelHidden = (not v) or nil end)
-  Check("Debug messages in chat",
+  CheckRow("Debug messages in chat",
     function() return DB.debug end, function(v) DB.debug = v or nil end)
-  EndPage()
 
-  -- One height for every tab: the tallest page.
-  local tallest = 0
-  for _, pg in ipairs(pages) do tallest = max(tallest, pg.height) end
-  f:SetHeight(tallest + 24)
+  -- Category list on the left, like the game's Options.
+  local header = CreateFrame("Frame", nil, side)
+  header:SetSize(SIDE_W - 8, 28)
+  header:SetPoint("TOPLEFT", 4, -6)
+  local hbg = header:CreateTexture(nil, "BACKGROUND")
+  hbg:SetAllPoints()
+  Atlas(hbg, "Options_CategoryHeader_1", 0.25, 0.18, 0.08, 0.9)
+  local htext = header:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+  htext:SetPoint("LEFT", 12, 0)
+  htext:SetText("Nezzur's Mail")
 
-  -- Tabs along the bottom edge (the game's own tab template where available).
-  local TAB_NAMES = { "Chat", "Summary detail", "Attaching", "General" }
-  local tabs, current = {}, 1
-  local function MakeTab(i)
-    local name = "NezzurMailOptionsTab" .. i
-    for _, tpl in ipairs({ "PanelTabButtonTemplate", "CharacterFrameTabButtonTemplate" }) do
-      local ok, b = pcall(CreateFrame, "Button", name, f, tpl)
-      if ok and b then return b, tpl end
-      name = name .. "b" -- a failed template may still have claimed the name
-    end
-    local b = CreateFrame("Button", name, f, "UIPanelButtonTemplate")
-    b:SetSize(100, 22)
-    return b, nil
-  end
-  local function ShowTab(id)
+  local items, current = {}, 1
+  local function ShowPage(id)
     current = id
     for i, pg in ipairs(pages) do pg:SetShown(i == id) end
-    for i, b in ipairs(tabs) do
-      if b.isTemplateTab and PanelTemplates_SelectTab and PanelTemplates_DeselectTab then
-        pcall(i == id and PanelTemplates_SelectTab or PanelTemplates_DeselectTab, b)
-      else
-        b:SetEnabled(i ~= id)
-      end
+    for i, it in ipairs(items) do
+      it.sel:SetShown(i == id)
+      it.text:SetTextColor(i == id and 1 or 1, i == id and 1 or 0.82, i == id and 1 or 0)
     end
     OptionsRefresh()
   end
-  for i, label in ipairs(TAB_NAMES) do
-    local b, tpl = MakeTab(i)
-    b:SetID(i)
-    b:SetText(label)
-    b.isTemplateTab = tpl ~= nil
-    if tpl and PanelTemplates_TabResize then pcall(PanelTemplates_TabResize, b, 0) end
-    if i == 1 then
-      b:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 12, tpl and 4 or -2)
-    else
-      b:SetPoint("LEFT", tabs[i - 1], "RIGHT", tpl == "CharacterFrameTabButtonTemplate" and -15 or 2, 0)
-    end
-    b:SetScript("OnClick", function() ShowTab(i) end)
-    tabs[i] = b
+  for i, pg in ipairs(pages) do
+    local it = CreateFrame("Button", nil, side)
+    it:SetSize(SIDE_W - 8, 22)
+    it:SetPoint("TOPLEFT", 4, -38 - (i - 1) * 24)
+    it.sel = it:CreateTexture(nil, "BACKGROUND")
+    it.sel:SetAllPoints()
+    Atlas(it.sel, "Options_List_Active", 1, 0.82, 0, 0.18)
+    local hl = it:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    Atlas(hl, "Options_List_Hover", 1, 1, 1, 0.08)
+    it.text = it:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    it.text:SetPoint("LEFT", 28, 0)
+    it.text:SetText(pg.title)
+    it:SetScript("OnClick", function() ShowPage(i) end)
+    items[i] = it
   end
-  f:SetScript("OnShow", function() ShowTab(current) end)
+  f:SetScript("OnShow", function() ShowPage(current) end)
 
   OptionsRefresh = function()
     if not DB or not f:IsShown() then return end
