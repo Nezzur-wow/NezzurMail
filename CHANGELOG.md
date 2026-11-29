@@ -1,5 +1,14 @@
 # Nezzur's Mail
 
+## 1.1.0
+
+- **Attach all in one click.** A row of buttons above the panel attaches every stack of one kind from your bags: Cloth, Leather, Metal & Stone, Herbs, Enchanting, Cooking, other trade goods, and everything unbound. Each button shows how many stacks you have and is grayed out when you have none. A letter holds 12 items; if you have more, send it and click again. Soulbound items are skipped.
+- **Choose what "everything unbound" includes** in Options (or right-click the button): BoE gear, trade goods, recipes, gems, bags, crates and lockboxes, food and drink, potions and flasks, other consumables, profession tools, quest items, junk, and everything else. Food, potions, consumables, tools, quest items and junk are left out by default.
+- **Auction sales in chat as you collect them**: each sale is shown the moment you take the money, with a clickable item link, the price (and price each for stacks), what you got after the auction house cut, and the buyer when the game provides it. `/nmail sales [N]` lists your recent sales with a total.
+- **Gold in chat uses coin icons** (gold, silver and copper) everywhere.
+- The panel now reminds you to log in once on each alt to add it to the list.
+- The Favorites star beside the To field is smaller and sits tighter to the box, so a large postage cost no longer runs under it.
+
 ## 1.0.0
 
 First public release, for World of Warcraft: Forever.
