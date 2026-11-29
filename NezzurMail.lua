@@ -918,6 +918,8 @@ local UNBOUND_KINDS = {
   { key = "potions", label = "Potions and flasks", on = false },
   { key = "consumables", label = "Other consumables", on = false },
   { key = "tools", label = "Profession tools", on = false },
+  { key = "classreagents", label = "Class reagents, poisons", on = false },
+  { key = "ammo", label = "Arrows and bullets", on = false },
   { key = "quest", label = "Quest items", on = false },
   { key = "junk", label = "Junk (gray items)", on = false },
   { key = "other", label = "Everything else", on = true },
@@ -964,6 +966,17 @@ do
     6256, 6365, 6366, 6367, 12225, 19022, 19970 }) do TOOL_IDS[id] = true end -- fishing poles
   local TOOL_NAMES = { "Mining Pick", " Pick$", "Blacksmith Hammer", "Skinning Knife", "Spanner",
     "^Runed .+ Rod$", "Fishing Pole", "Flint and Tinder", "Thieves' Tools" }
+  -- Class reagents (ankhs, powders, candles, runes, seeds, shards ...) by item ID; any other
+  -- item of the Reagent class counts too, and rogue poisons by name.
+  local CLASS_REAGENT_IDS = {}
+  for _, id in ipairs({ 17030, 17056, 17057, 17058, -- shaman: Ankh, Light Feather, Shiny Fish Scales, Fish Oil
+    17020, 17031, 17032, -- mage: Arcane Powder, Rune of Teleportation, Rune of Portals
+    17033, 21177, -- paladin: Symbol of Divinity, Symbol of Kings
+    17028, 17029, -- priest: Holy Candle, Sacred Candle
+    6265, 5565, 16583, -- warlock: Soul Shard, Infernal Stone, Demonic Figurine
+    5140, 5530, -- rogue: Flash Powder, Blinding Powder
+    17034, 17035, 17036, 17037, 17038, 17026, 17021, 22147, 22148, -- druid: seeds, Wild Thornroot, Wild Berries
+  }) do CLASS_REAGENT_IDS[id] = true end
   local CRATE_NAMES = { "Crate", "Lockbox", "Lock Box", "Strongbox", "Junkbox", "Footlocker", "Coffer", "Chest$", "Trunk", "Cache" }
   local function Matches(name, list)
     if not name then return end
@@ -979,6 +992,11 @@ do
       if ok then itemType, subType, classID, subID = Plain(t), Plain(st), Plain(cid), Plain(sid) end
     end
     if TOOL_IDS[itemID] or Matches(name, TOOL_NAMES) then return "tools" end
+    if CLASS_REAGENT_IDS[itemID] or classID == 5 or itemType == "Reagent"
+      or (classID == 0 and name and (name:find(" Poison$") or name:find(" Poison [IVX]+$"))) then
+      return "classreagents"
+    end
+    if classID == 6 or itemType == "Projectile" then return "ammo" end
     if quality == 0 then return "junk" end
     if classID == 12 or itemType == "Quest" then return "quest" end
     local gear = classID == 2 or classID == 4
@@ -987,7 +1005,7 @@ do
     if classID == 9 then return "recipes" end
     if classID == 3 then return "gems" end
     if classID == 1 then return "bags" end
-    if classID == 7 or classID == 5 then return "trade" end
+    if classID == 7 then return "trade" end
     if classID == 0 then
       if subID == 5 or subType == "Food & Drink" then return "food" end
       if subID == 1 or subID == 2 or subID == 3 or subType == "Potion" or subType == "Elixir" or subType == "Flask" then
