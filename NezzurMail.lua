@@ -894,11 +894,21 @@ local function LinkFor(name)
   return name
 end
 
+-- The bags to look in: backpack and bags 0-4, plus the reagent bag (slot 5 on clients that
+-- have one) unless turned off in Options (opt.reagentBag).
+local REAGENT_BAG = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or ((NUM_BAG_SLOTS or 4) + 1)
+local function BagList(all)
+  local t = {}
+  for bag = 0, NUM_BAG_SLOTS or 4 do t[#t + 1] = bag end
+  if all or not DB or DB.opt.reagentBag ~= false then t[#t + 1] = REAGENT_BAG end
+  return t
+end
+
 local function LearnBags()
   local slots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
   local getLink = C_Container and C_Container.GetContainerItemLink or GetContainerItemLink
   if not slots or not getLink then return end
-  for bag = 0, NUM_BAG_SLOTS or 4 do
+  for _, bag in ipairs(BagList(true)) do
     for slot = 1, slots(bag) or 0 do LearnLink(getLink(bag, slot)) end
   end
 end
@@ -1033,7 +1043,7 @@ do
     local stacks, icons = {}, {}
     for _, c in ipairs(CATS) do stacks[c] = {} end
     if not GetInfo or not NumSlots then return stacks, icons end
-    for bag = 0, NUM_BAG_SLOTS or 4 do
+    for _, bag in ipairs(BagList()) do
       for slot = 1, NumSlots(bag) or 0 do
         local ok, link, locked, bound, tex, quality, loot, itemID = pcall(SlotInfo, bag, slot)
         if ok and link and not bound then
@@ -1653,7 +1663,7 @@ function handlers.ADDON_LOADED(name)
   DB.links = DB.links or {}
   DB.opt = DB.opt or {}
   if DB.summary ~= nil then DB.opt.summary = DB.summary; DB.summary = nil end -- 0.3.x setting
-  for k, v in pairs({ summary = true, ah = true, sales = true, gold = "detail", items = "names" }) do
+  for k, v in pairs({ summary = true, ah = true, sales = true, gold = "detail", items = "names", reagentBag = true }) do
     if DB.opt[k] == nil then DB.opt[k] = v end
   end
   DB.opt.unbound = DB.opt.unbound or {}
@@ -1918,6 +1928,11 @@ do
   Radio("Grouped by type", "items", "grouped", "4x Uncommon Weapons, 55x Metal & Stone, 20x Cloth")
   Radio("Number of items only", "items", "count", "79 items")
   Radio("Don't show items", "items", "hide")
+
+  Heading("Attach buttons")
+  Check("Include items in my reagent bag",
+    function() return DB.opt.reagentBag end,
+    function(v) DB.opt.reagentBag = v; if UpdateAttach then UpdateAttach() end end)
 
   Heading("The \"unbound items\" attach button includes")
   do
