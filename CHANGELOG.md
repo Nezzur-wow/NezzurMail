@@ -1,5 +1,12 @@
 # Nezzur's Mail
 
+## 1.1.1
+
+- **New Options window**, laid out like the game's own Options: a category list on the left (Chat, Summary detail, Attaching, General), page titles, a column of tick boxes, arrow selectors for the summary detail, and a Defaults button on every page. Much shorter than before.
+- **Reagent bag:** the attach buttons now look in your reagent bag too. Turn it off under Options → Attaching.
+- **More choices for the "unbound items" button:** class reagents and poisons (ankhs, powders, candles, runes, soul shards, rogue poisons) and arrows and bullets. Both are left out by default.
+- New option: show or hide the alt panel beside Send Mail (Options → General).
+
 ## 1.1.0
 
 - **Attach all in one click.** A row of buttons above the panel attaches every stack of one kind from your bags: Cloth, Leather, Metal & Stone, Herbs, Enchanting, Cooking, other trade goods, and everything unbound. Each button shows how many stacks you have and is grayed out when you have none. A letter holds 12 items; if you have more, send it and click again. Soulbound items are skipped.
