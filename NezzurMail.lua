@@ -646,7 +646,7 @@ local function Capitalize(s)
   return (s:gsub("^%l", string.upper):gsub(" %l", string.upper))
 end
 
-local STAR_SIZE = 14
+local STAR_SIZE = 12
 local star = CreateFrame("Button", nil, UIParent)
 star:SetSize(STAR_SIZE, STAR_SIZE)
 star:SetFrameStrata("DIALOG")
@@ -704,8 +704,9 @@ local function PositionStar()
   local r, b, t = box:GetRight(), box:GetBottom(), box:GetTop()
   if not r or not b or not t then return end
   local s = box:GetEffectiveScale() / UIParent:GetEffectiveScale()
-  -- Inside the right end of the To box, clear of the postage cost shown to its right.
-  local x, y = floor(r * s - STAR_SIZE - 6), floor((b + t) / 2 * s)
+  -- Just outside the right end of the To box, kept small and tight to the box so
+  -- the postage cost to its right has room.
+  local x, y = floor(r * s + 1), floor((b + t) / 2 * s)
   if x ~= star.x or y ~= star.y then
     star.x, star.y = x, y
     star:ClearAllPoints()
