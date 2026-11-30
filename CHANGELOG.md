@@ -1,5 +1,9 @@
 # Nezzur's Mail
 
+## 1.1.2
+
+- **Fixed:** the To field could fill in the name of the character you're playing. This happened when that character had been saved to Favorites (for example from another alt before it was ever logged in). Now, when such a character logs in, it moves from Favorites to Alts, keeps its default-recipient setting, and a short note appears in chat.
+
 ## 1.1.1
 
 - **New Options window**, laid out like the game's own Options: a category list on the left (Chat, Summary detail, Attaching, General), page titles, a column of tick boxes, arrow selectors for the summary detail, and a Defaults button on every page. Much shorter than before.
