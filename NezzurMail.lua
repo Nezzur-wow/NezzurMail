@@ -1239,6 +1239,59 @@ do
     end
   end
   panel:HookScript("OnShow", function() UpdateAttach() end)
+
+  -- /nmail item <item>: how the attach buttons see an item (for items that don't show up).
+  -- Kept on the panel table: the main chunk has no room for another local.
+  panel.ItemReport = function(query)
+    local qname = (query:match("%[(.-)%]") or query):lower()
+    local qid = tonumber(query:match("item:(%d+)"))
+    local found, sample, bound, inReagentBag = 0, nil, 0, false
+    if GetInfo and NumSlots then
+      local bags = {}
+      for bag = 0, NUM_BAG_SLOTS or 4 do bags[#bags + 1] = bag end
+      bags[#bags + 1] = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or ((NUM_BAG_SLOTS or 4) + 1)
+      for i, bag in ipairs(bags) do
+        for slot = 1, NumSlots(bag) or 0 do
+          local ok, link, _, isBound, _, quality, loot, itemID = pcall(SlotInfo, bag, slot)
+          local name = ok and link and link:match("%[(.-)%]")
+          if name and (name:lower() == qname or (qid and itemID == qid)) then
+            found = found + 1
+            if isBound then bound = bound + 1 end
+            if i == #bags then inReagentBag = true end
+            sample = sample or { link = link, quality = quality, loot = loot, id = itemID }
+          end
+        end
+      end
+    end
+    local link = (sample and sample.link) or (query:find("|Hitem:") and query) or nil
+    if not link then
+      Print("No item called \"" .. query .. "\" in your bags. Shift-click the item into the command: /nmail item [item]")
+      return
+    end
+    local itemType, subType, classID, subID
+    if GetItemInfoInstant then
+      local ok, _, t, st, _, _, cid, sid = pcall(GetItemInfoInstant, link)
+      if ok then itemType, subType, classID, subID = Plain(t), Plain(st), Plain(cid), Plain(sid) end
+    end
+    Print(("%s: %s / %s (class %s, subclass %s)."):format(link, tostring(itemType), tostring(subType),
+      tostring(classID), tostring(subID)))
+    if found == 0 then
+      print("   Not in your bags right now (counts only items in your bags).")
+    else
+      print(("   In your bags: %s%s%s."):format(Stacks(found),
+        bound > 0 and (", " .. bound .. " soulbound (never attached)") or "",
+        inReagentBag and (DB.opt.reagentBag == false and ", some in the reagent bag (turned off in Options)" or ", some in the reagent bag") or ""))
+    end
+    local c = CatOf(link)
+    print("   Trade goods button: " .. (c and c.label or "none"))
+    local okK, kind = pcall(KindOf, link, sample and sample.id or qid, sample and sample.quality, sample and sample.loot)
+    if okK then
+      local label = kind
+      for _, k in ipairs(UNBOUND_KINDS) do if k.key == kind then label = k.label end end
+      print(("   Unbound items button: \"%s\" (%s in Options)"):format(label,
+        DB.opt.unbound[kind] and "included" or "|cffff6060left out|r"))
+    end
+  end
 end
 
 local function NewSession()
@@ -2213,6 +2266,8 @@ SlashCmdList.NEZZURMAIL = function(msg)
       end
     end
     Print("No character called " .. arg .. ".")
+  elseif cmd == "item" and arg ~= "" then
+    panel.ItemReport(arg)
   elseif cmd == "panel" then
     DB.panelHidden = not DB.panelHidden or nil
     Print("Alt panel " .. (DB.panelHidden and "hidden" or "shown") .. " on the Send Mail tab.")
@@ -2229,5 +2284,6 @@ SlashCmdList.NEZZURMAIL = function(msg)
     print("   /nmail panel  - hide or show the alt panel")
     print("   /nmail unhide  - show hidden characters again")
     print("   /nmail forget Name  - remove a deleted character")
+    print("   /nmail item [item]  - shift-click an item: how the attach buttons see it")
   end
 end
