@@ -936,6 +936,7 @@ end
 local UNBOUND_KINDS = {
   { key = "gear", label = "BoE gear", on = true },
   { key = "trade", label = "Trade goods", on = true },
+  { key = "magescrolls", label = "Mage scrolls", on = true },
   { key = "recipes", label = "Recipes", on = true },
   { key = "gems", label = "Gems", on = true },
   { key = "bags", label = "Bags", on = true },
@@ -1018,6 +1019,9 @@ do
       if ok then itemType, subType, classID, subID = Plain(t), Plain(st), Plain(cid), Plain(sid) end
     end
     if TOOL_IDS[itemID] or Matches(name, TOOL_NAMES) then return "tools" end
+    -- Forever's undeciphered mage scrolls: "Scroll: KWYJIBO" (the gibberish is in capitals;
+    -- ordinary scrolls are "Scroll of ..."). Season of Discovery also used "Spell Notes: ...".
+    if name and (name:find("^Scroll: [^%l]+$") or name:find("^Spell Notes: [^%l]+$")) then return "magescrolls" end
     if CLASS_REAGENT_IDS[itemID] or classID == 5 or itemType == "Reagent"
       or (classID == 0 and name and (name:find(" Poison$") or name:find(" Poison [IVX]+$"))) then
       return "classreagents"
