@@ -937,6 +937,7 @@ local UNBOUND_KINDS = {
   { key = "gear", label = "BoE gear", on = true },
   { key = "trade", label = "Trade goods", on = true },
   { key = "magescrolls", label = "Mage scrolls", on = true },
+  { key = "writs", label = "Writs", on = true },
   { key = "recipes", label = "Recipes", on = true },
   { key = "gems", label = "Gems", on = true },
   { key = "bags", label = "Bags", on = true },
@@ -1022,6 +1023,9 @@ do
     -- Forever's undeciphered mage scrolls: "Scroll: KWYJIBO" (the gibberish is in capitals;
     -- ordinary scrolls are "Scroll of ..."). Season of Discovery also used "Spell Notes: ...".
     if name and (name:find("^Scroll: [^%l]+$") or name:find("^Spell Notes: [^%l]+$")) then return "magescrolls" end
+    -- Forever's crafting orders: "Craftsman's Writ: <item>" (consumables that start a quest,
+    -- sold on the auction house) and the world-drop "Sealed Writ" they come out of.
+    if name and (name:find("^Craftsman's Writ") or name:find("Sealed Writ")) then return "writs" end
     if CLASS_REAGENT_IDS[itemID] or classID == 5 or itemType == "Reagent"
       or (classID == 0 and name and (name:find(" Poison$") or name:find(" Poison [IVX]+$"))) then
       return "classreagents"
@@ -2070,7 +2074,7 @@ end)
     end)
     b.update = function() b:SetChecked(get() and true or false) end
     controls[#controls + 1] = b
-    if not col or col == 2 then y = y - ROW end
+    if not col or col == 2 then y = y - (col and 28 or ROW) end
   end
 
   -- A choice with arrows on each side, like the game's own selectors; example underneath.
