@@ -590,7 +590,7 @@ function OpenMenu(row)
       end },
     { "Hide from list", function()
         DB.hidden[k] = true
-        Print(ToName(k) .. " hidden. Type /nmail unhide to bring hidden characters back.")
+        Print(ToName(k) .. " hidden. Type /nezzmail unhide to bring hidden characters back.")
       end },
     { "|cff808080Cancel|r", nil },
   }
@@ -1245,7 +1245,7 @@ do
   end
   panel:HookScript("OnShow", function() UpdateAttach() end)
 
-  -- /nmail item <item>: how the attach buttons see an item (for items that don't show up).
+  -- /nezzmail item <item>: how the attach buttons see an item (for items that don't show up).
   -- Kept on the panel table: the main chunk has no room for another local.
   panel.ItemReport = function(query)
     local qname = (query:match("%[(.-)%]") or query):lower()
@@ -1270,7 +1270,7 @@ do
     end
     local link = (sample and sample.link) or (query:find("|Hitem:") and query) or nil
     if not link then
-      Print("No item called \"" .. query .. "\" in your bags. Shift-click the item into the command: /nmail item [item]")
+      Print("No item called \"" .. query .. "\" in your bags. Shift-click the item into the command: /nezzmail item [item]")
       return
     end
     local itemType, subType, classID, subID
@@ -1654,7 +1654,7 @@ local function HasItems(t)
   return false
 end
 
--- The summary lines for a session, using the current options (also used by /nmail last).
+-- The summary lines for a session, using the current options (also used by /nezzmail last).
 local function BuildSummary(sess)
   local o = DB.opt
   local showGold, showItems = o.gold ~= "hide", o.items ~= "hide"
@@ -2239,7 +2239,8 @@ end)()
 ---------------------------------------------------------------------------
 -- Slash commands
 ---------------------------------------------------------------------------
-SLASH_NEZZURMAIL1, SLASH_NEZZURMAIL2 = "/nmail", "/nezzurmail"
+SLASH_NEZZURMAIL1, SLASH_NEZZURMAIL2 = "/nezzmail", "/nezzurmail"
+SLASH_NEZZURMAIL3 = "/nmail" -- old command, kept working but no longer shown anywhere
 SlashCmdList.NEZZURMAIL = function(msg)
   local cmd, arg = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
   cmd = cmd:lower()
@@ -2282,13 +2283,13 @@ SlashCmdList.NEZZURMAIL = function(msg)
     if OptionsRefresh then OptionsRefresh() end
   else
     Print("commands:")
-    print("   /nmail options  - open the options window")
-    print("   /nmail last  - show the last mailbox and auction house summaries")
-    print("   /nmail sales [N]  - show your last N auction sales (20 by default)")
-    print("   /nmail summary  - turn the mailbox summary on or off")
-    print("   /nmail panel  - hide or show the alt panel")
-    print("   /nmail unhide  - show hidden characters again")
-    print("   /nmail forget Name  - remove a deleted character")
-    print("   /nmail item [item]  - shift-click an item: how the attach buttons see it")
+    print("   /nezzmail options  - open the options window")
+    print("   /nezzmail last  - show the last mailbox and auction house summaries")
+    print("   /nezzmail sales [N]  - show your last N auction sales (20 by default)")
+    print("   /nezzmail summary  - turn the mailbox summary on or off")
+    print("   /nezzmail panel  - hide or show the alt panel")
+    print("   /nezzmail unhide  - show hidden characters again")
+    print("   /nezzmail forget Name  - remove a deleted character")
+    print("   /nezzmail item [item]  - shift-click an item: how the attach buttons see it")
   end
 end

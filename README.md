@@ -39,7 +39,7 @@ A short report in chat of everything that came in and went out:
 Player names are shown in their class color (gray if the class isn't known yet). Closing the auction house gives its own summary of gold spent and refunded.
 
 ### Options
-Open with the **gear** button on the panel or `/nmail options`:
+Open with the **gear** button on the panel or `/nezzmail options`:
 - turn the mailbox and auction house summaries on or off
 - gold: by source and recipient, totals only, or hidden
 - items: every item by name, grouped by type (**4x Uncommon Weapons, 55x Metal & Stone**), just a count, or hidden
@@ -48,18 +48,20 @@ Open with the **gear** button on the panel or `/nmail options`:
 The panel can be tucked away with its arrow button and brought back with the small tab beside the mailbox.
 
 ## Commands
-- `/nmail options` — open the options window
-- `/nmail last` — show the last mailbox and auction house summaries
-- `/nmail summary` — turn the mailbox summary on or off
-- `/nmail panel` — hide or show the alt panel
-- `/nmail unhide` — bring back characters you hid from the list
-- `/nmail forget Name` — remove a deleted character
-- `/nmail debug` — show mail actions and gold changes in chat (for bug reports)
+- `/nezzmail options` — open the options window
+- `/nezzmail last` — show the last mailbox and auction house summaries
+- `/nezzmail sales [N]` — show your last N auction sales (20 by default)
+- `/nezzmail summary` — turn the mailbox summary on or off
+- `/nezzmail panel` — hide or show the alt panel
+- `/nezzmail unhide` — bring back characters you hid from the list
+- `/nezzmail forget Name` — remove a deleted character
+- `/nezzmail item [item]` — shift-click an item into the command to see which attach button takes it
+- `/nezzmail debug` — show mail actions and gold changes in chat (for bug reports)
 
 ## Notes
 - English client only for now.
 - Settings are saved account-wide.
-- Found a bug? Turn on `/nmail debug`, repeat what went wrong, and include the chat lines in your report.
+- Found a bug? Turn on `/nezzmail debug`, repeat what went wrong, and include the chat lines in your report.
 
 ## License
 MIT. See LICENSE.
