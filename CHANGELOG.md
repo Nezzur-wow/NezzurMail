@@ -1,5 +1,12 @@
 # Nezzur's Mail
 
+## 1.1.3
+
+- **The command is now `/nezzmail`** (or `/nezzurmail`), e.g. `/nezzmail options`. The old `/nmail` still works.
+- **Mage scrolls:** Forever's undeciphered "Scroll: …" drops are now attached by the "unbound items" button. They have their own category, on by default (Options → Attaching).
+- **Writs:** Craftsman's Writs and Sealed Writs are now attached by the "unbound items" button. They have their own category, on by default.
+- **New command `/nezzmail item [item]`:** shift-click an item into it to see which attach button takes it, how many you have, and whether any are soulbound. Handy when something doesn't show up.
+
 ## 1.1.2
 
 - **Fixed:** the To field could fill in the name of the character you're playing. This happened when that character had been saved to Favorites (for example from another alt before it was ever logged in). Now, when such a character logs in, it moves from Favorites to Alts, keeps its default-recipient setting, and a short note appears in chat.
