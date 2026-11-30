@@ -1025,7 +1025,8 @@ do
     if name and (name:find("^Scroll: [^%l]+$") or name:find("^Spell Notes: [^%l]+$")) then return "magescrolls" end
     -- Forever's crafting orders: "Craftsman's Writ: <item>" (consumables that start a quest,
     -- sold on the auction house) and the world-drop "Sealed Writ" they come out of.
-    if name and (name:find("^Craftsman's Writ") or name:find("Sealed Writ")) then return "writs" end
+    -- Any name with the word "Writ" (whatever the apostrophe or wording).
+    if name and (name:find("%f[%a]Writ%f[%A]") or name:find("%f[%a]Writ$")) then return "writs" end
     if CLASS_REAGENT_IDS[itemID] or classID == 5 or itemType == "Reagent"
       or (classID == 0 and name and (name:find(" Poison$") or name:find(" Poison [IVX]+$"))) then
       return "classreagents"
