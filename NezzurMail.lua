@@ -170,6 +170,22 @@ local function RegisterMe()
   c.name, c.surname, c.full, c.realm = first, surname, myName, myRealm
   c.faction, c.class, c.className, c.level = myFaction, class, className, UnitLevel("player")
   DB.chars[myKey] = c
+  -- This character may have been saved to Favorites (e.g. from another alt before it was
+  -- ever logged in). It's an alt now: drop the Favorite, so the To field never fills in
+  -- your own name, and carry the default recipient over to the alt.
+  local me = Norm(myName)
+  for k, o in pairs(DB.others) do
+    if Norm(type(o) == "table" and o.full or k:sub(3)) == me then
+      DB.others[k] = nil
+      local wasDefault = DB.default == k
+      if wasDefault then
+        DB.default = myKey
+        DB.bank[myKey] = true -- the default recipient is always a banking alt
+      end
+      Print(("%s is one of your alts, so it moved from Favorites to Alts%s.")
+        :format(myName, wasDefault and " (still your default recipient)" or ""))
+    end
+  end
 end
 
 local function Eligible(k)
