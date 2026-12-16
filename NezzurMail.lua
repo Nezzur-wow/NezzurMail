@@ -1330,35 +1330,46 @@ do
     buttons[i] = b
   end
 
-  -- Lay out the ticked buttons in rows of PERROW; the strip grows or shrinks to fit.
+  -- Which buttons to show: ticked categories you have in your bags or in the letter
+  -- (or every ticked one, if Options says so).
+  local function Wanted(b)
+    if not Ticked(b.cat) then return false end
+    return DB.opt.showAllCats or b.n > 0 or b.inLetter > 0
+  end
+
+  -- Lay out the shown buttons from the bottom left: each row fills left to right, and new rows
+  -- go on top. The strip grows or shrinks to fit (and hides when there's nothing to show).
   local function Layout()
     local shown = {}
     for _, b in ipairs(buttons) do
-      if Ticked(b.cat) then shown[#shown + 1] = b else b:Hide() end
+      if Wanted(b) then shown[#shown + 1] = b else b:Hide() end
     end
-    local rows = max(1, math.ceil(#shown / PERROW))
+    if #shown == 0 then strip:Hide(); return end
+    local rows = math.ceil(#shown / PERROW)
     strip:SetHeight(rows * (SIZE + GAP) - GAP + 12)
     for i, b in ipairs(shown) do
       local row, col = floor((i - 1) / PERROW), (i - 1) % PERROW
-      local inRow = min(PERROW, #shown - row * PERROW)
-      local x0 = floor((W - (inRow * SIZE + (inRow - 1) * GAP)) / 2)
       b:ClearAllPoints()
-      b:SetPoint("TOPLEFT", x0 + col * (SIZE + GAP), -6 - row * (SIZE + GAP))
+      b:SetPoint("BOTTOMLEFT", 6 + col * (SIZE + GAP), 6 + row * (SIZE + GAP))
       b:Show()
     end
+    strip:Show()
   end
 
-  -- Refresh the layout, icons, stack counts and what's in the letter
+  -- Refresh counts, what's in the letter, the layout and the icons
   -- (on panel show, whenever your bags or the letter change, and when Options change).
   UpdateAttach = function()
-    if not strip:IsVisible() then return end
-    Layout()
+    if not panel:IsVisible() then return end
     local stacks, icons = ScanBags()
     local inLetter = LetterContents()
     for _, b in ipairs(buttons) do
       local n = 0
       for _, st in ipairs(stacks[b.cat]) do if not st[3] then n = n + 1 end end -- locked = already attached
       b.n, b.inLetter = n, #inLetter[b.cat]
+    end
+    Layout()
+    for _, b in ipairs(buttons) do
+      local n = b.n
       b.icon:SetTexture((not b.cat.fixedIcon and icons[b.cat]) or ("Interface\\Icons\\" .. b.cat.icon))
       local active = n > 0 or b.inLetter > 0
       b.icon:SetDesaturated(not active)
@@ -1366,7 +1377,7 @@ do
       b.count:SetText(n > 0 and n or "")
       b.letter:SetText(b.inLetter > 0 and b.inLetter or "")
       b.glow:SetShown(b.inLetter > 0)
-      if b:IsMouseOver() and label:IsShown() then ShowLabel(b) end
+      if b:IsShown() and b:IsMouseOver() and label:IsShown() then ShowLabel(b) end
     end
   end
   panel:HookScript("OnShow", function() UpdateAttach() end)
@@ -2045,7 +2056,7 @@ function handlers.ADDON_LOADED(name)
   DB.posts = DB.posts or {}
   DB.opt = DB.opt or {}
   if DB.summary ~= nil then DB.opt.summary = DB.summary; DB.summary = nil end -- 0.3.x setting
-  for k, v in pairs({ summary = true, ah = true, sales = true, gold = "detail", items = "names", reagentBag = true, failTips = true }) do
+  for k, v in pairs({ summary = true, ah = true, sales = true, gold = "detail", items = "names", reagentBag = true, failTips = true, showAllCats = false }) do
     if DB.opt[k] == nil then DB.opt[k] = v end
   end
   DB.opt.unbound = DB.opt.unbound or {}
@@ -2479,11 +2490,13 @@ end)
 
   -- Attaching
   Page("Attaching", function()
-    DB.opt.reagentBag = true
+    DB.opt.reagentBag, DB.opt.showAllCats = true, false
     for _, k in ipairs(UNBOUND_KINDS) do DB.opt.unbound[k.key] = k.on end
   end)
   CheckRow("Include items in my reagent bag",
     function() return DB.opt.reagentBag end, function(v) DB.opt.reagentBag = v end)
+  CheckRow("Show buttons for categories I have none of",
+    function() return DB.opt.showAllCats end, function(v) DB.opt.showAllCats = v end)
   Section("Buttons above the panel (and the \"unbound items\" button)")
   for i, k in ipairs(UNBOUND_KINDS) do
     CheckRow(k.label, function() return DB.opt.unbound[k.key] end,
