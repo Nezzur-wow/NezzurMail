@@ -1084,11 +1084,31 @@ do
   end
 
   -- Every mailable stack of each category in your bags: stacks[cat] = { {bag, slot, locked}, ... }
-  local function ScanBags()
+  -- Your bank's containers: the main bank and its bags (or the newer bank tabs), and the
+  -- reagent bank where there is one. Warband (account) bank tabs are left out.
+  local function BankBags()
+    local t, B = {}, Enum and Enum.BagIndex
+    if B then
+      if B.Bank then t[#t + 1] = B.Bank end
+      for i = 1, 12 do
+        if B["BankBag_" .. i] then t[#t + 1] = B["BankBag_" .. i] end
+        if B["CharacterBankTab_" .. i] then t[#t + 1] = B["CharacterBankTab_" .. i] end
+      end
+      if B.Reagentbank then t[#t + 1] = B.Reagentbank end
+    end
+    if #t == 0 then
+      t[1] = BANK_CONTAINER or -1
+      local first = (NUM_BAG_SLOTS or 4) + 1
+      for i = 0, (NUM_BANKBAGSLOTS or 7) - 1 do t[#t + 1] = first + i end
+    end
+    return t
+  end
+
+  local function ScanBags(bagList)
     local stacks, icons = {}, {}
     for _, c in ipairs(CATS) do stacks[c] = {} end
     if not GetInfo or not NumSlots then return stacks, icons end
-    for _, bag in ipairs(BagList()) do
+    for _, bag in ipairs(bagList or BagList()) do
       for slot = 1, NumSlots(bag) or 0 do
         local ok, link, locked, bound, tex, quality, loot, itemID = pcall(SlotInfo, bag, slot)
         if ok and link and not bound then
@@ -1280,10 +1300,15 @@ do
   local function DepositSummary(j, extra)
     local msg
     if j.done > 0 then
-      msg = ("Deposited %s of %s in the %s."):format(Stacks(j.done), j.cat.label, j.name)
-      if j.failed > 0 then msg = msg .. " " .. Stacks(j.failed) .. " didn't go in." end
+      msg = j.withdraw and ("Took %s of %s out of the %s."):format(Stacks(j.done), j.cat.label, j.name)
+        or ("Deposited %s of %s in the %s."):format(Stacks(j.done), j.cat.label, j.name)
+      if j.failed > 0 then msg = msg .. " " .. Stacks(j.failed) .. " didn't move." end
     else
-      msg = ("Couldn't deposit your %s in the %s."):format(j.cat.label, j.name)
+      msg = j.withdraw and ("Couldn't take your %s out of the %s."):format(j.cat.label, j.name)
+        or ("Couldn't deposit your %s in the %s."):format(j.cat.label, j.name)
+      if not extra and j.failed > 0 then
+        extra = j.withdraw and "Your bags may be full." or ("The " .. j.name .. " may be full.")
+      end
     end
     return extra and (msg .. " " .. extra) or msg
   end
@@ -1306,10 +1331,12 @@ do
       else
         if GetTime() - p.t < 0.6 then return end
         j.failed, j.pending, j.misses = j.failed + 1, nil, j.misses + 1 -- it stayed in your bags
-        if j.misses >= 3 then return DepositDone(DepositSummary(j, "The " .. j.name .. " may be full.")) end
+        if j.misses >= 3 then
+          return DepositDone(DepositSummary(j, j.withdraw and "Your bags may be full." or ("The " .. j.name .. " may be full.")))
+        end
       end
     end
-    for _, st in ipairs((ScanBags())[j.cat]) do
+    for _, st in ipairs((ScanBags(j.withdraw and BankBags() or nil))[j.cat]) do
       local k = st[1] * 1000 + st[2]
       if not j.tried[k] and not st[3] then
         j.tried[k] = true
@@ -1324,14 +1351,14 @@ do
     DepositDone(DepositSummary(j))
   end)
 
-  local function Deposit(c)
+  local function Deposit(c, withdraw)
     if djob then return end
     if not SafeAtBank() then
       if InCombatLockdown and InCombatLockdown() then Print("Can't deposit items in combat.") end
       return
     end
     if CursorHasItem() then Print("Put down the item on your cursor first."); return end
-    djob = { cat = c, where = bankAt, name = BankName(), tried = {}, done = 0, failed = 0, misses = 0 }
+    djob = { cat = c, where = bankAt, name = BankName(), withdraw = withdraw, tried = {}, done = 0, failed = 0, misses = 0 }
     depositor.t = 1
     depositor:Show()
   end
@@ -1365,7 +1392,15 @@ do
     local function ShowLabel(b)
       local c = b.cat
       local text
-      if mode == "bank" then
+      if mode == "withdraw" then
+        if b.n > 0 then
+          text = ("%s\n|cffaaaaaa%s in your bank|r"):format(
+            c.all and "Take everything unbound that's ticked out of the bank" or ("Take all " .. c.label .. " out of the bank"), Stacks(b.n))
+        else
+          text = "|cffaaaaaaNo " .. c.label .. " in your bank|r"
+        end
+        if c.all then text = text .. "\n|cffaaaaaaRight-click: choose the categories|r" end
+      elseif mode == "bank" then
         if b.n > 0 then
           text = ("%s in the %s\n|cffaaaaaa%s in your bags|r"):format(
             c.all and "Deposit everything unbound that's ticked" or ("Deposit all " .. c.label), BankName(), Stacks(b.n))
@@ -1419,6 +1454,8 @@ do
           if OpenOptions then OpenOptions("Attaching") end
         elseif mode == "bank" then
           Deposit(c)
+        elseif mode == "withdraw" then
+          Deposit(c, true)
         elseif b.inLetter > 0 then
           Remove(c)
         else
@@ -1450,7 +1487,8 @@ do
       if #shown == 0 then strip:Hide(); return false end
       local per = o.perRow
       local rows = math.ceil(#shown / per)
-      strip:SetHeight(rows * (SIZE + GAP) - GAP + 12)
+      local cols = min(per, #shown)
+      strip:SetSize(cols * (SIZE + GAP) - GAP + 12, rows * (SIZE + GAP) - GAP + 12) -- only as big as its buttons
       for i, b in ipairs(shown) do
         local row, col = floor((i - 1) / per), (i - 1) % per
         b:ClearAllPoints()
@@ -1499,11 +1537,15 @@ do
   end
   panel:HookScript("OnShow", function() UpdateAttach() end)
 
-  -- On top of your bags while the bank or guild bank is open: Bagnon's bag window if it's open,
-  -- else the game's bags, else the bank window itself. Placed by screen coordinates.
+  -- While the bank or guild bank is open: deposit buttons on top of your bags (Bagnon's bag
+  -- window or the game's bags), and at the bank, withdraw buttons on top of the bank window.
+  -- Placed by screen coordinates and followed every frame, so they move with the window.
   local bankStrip = MakeStrip("NezzurMailDeposit", UIParent, "bank")
-  bankStrip.strip:SetFrameStrata("DIALOG")
-  bankStrip.strip:Hide()
+  local takeStrip = MakeStrip("NezzurMailWithdraw", UIParent, "withdraw")
+  for _, o in ipairs({ bankStrip, takeStrip }) do
+    o.strip:SetFrameStrata("DIALOG")
+    o.strip:Hide()
+  end
 
   local function BagnonWindow(id)
     local B = _G.Bagnon
@@ -1523,48 +1565,59 @@ do
     return best
   end
 
-  local function BankHost()
+  local function BagsHost()
+    if not bankAt or DB.opt.bankButtons == false then return end
     return BagnonWindow("inventory") or GameBags()
-      or BagnonWindow(bankAt == "guild" and "guild" or "bank")
-      or (bankAt == "guild" and GuildBankFrame and GuildBankFrame:IsShown() and GuildBankFrame)
-      or (bankAt == "bank" and BankFrame and BankFrame:IsShown() and BankFrame) or nil
   end
 
-  local function PlaceBankStrip()
-    local host = BankHost()
-    local strip = bankStrip.strip
-    if not host then strip:Hide(); return false end
+  local function BankWindowHost()
+    if bankAt ~= "bank" or DB.opt.bankButtons == false then return end
+    return BagnonWindow("bank") or (BankFrame and BankFrame:IsShown() and BankFrame) or nil
+  end
+
+  -- Put a strip on top of its window; only touches the strip when the window has moved.
+  local function Place(o, host)
+    local strip = o.strip
     local l, t, w = host:GetLeft(), host:GetTop(), host:GetWidth()
-    if not l or not t or not w then return false end
+    if not l or not t or not w then return end
     local sc = host:GetEffectiveScale() / UIParent:GetEffectiveScale()
-    local width = max(floor(w * sc), 12 + 4 * (SIZE + GAP))
-    local per = max(4, floor((width - 12 + GAP) / (SIZE + GAP)))
-    if per ~= bankStrip.perRow then bankStrip.perRow = per; bankStrip.Layout() end
-    strip:SetWidth(width)
-    strip:ClearAllPoints()
-    strip:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", floor(l * sc), floor(t * sc) + 2)
-    return true
+    local x, y = floor(l * sc + 0.5), floor(t * sc + 0.5) + 2
+    local per = max(4, floor((floor(w * sc) - 12 + GAP) / (SIZE + GAP)))
+    if per ~= o.perRow then o.perRow = per; o.Layout() end
+    if x ~= o.x or y ~= o.y then
+      o.x, o.y = x, y
+      strip:ClearAllPoints()
+      strip:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x, y)
+    end
+  end
+
+  local function RefreshOne(o, host, bags)
+    if not host then o.strip:Hide(); return end
+    local stacks, icons = ScanBags(bags)
+    if o.Refresh(stacks, icons) then o.x = nil; Place(o, host) end
   end
 
   RefreshBank = function()
-    local strip = bankStrip.strip
-    if not bankAt or DB.opt.bankButtons == false or not BankHost() then strip:Hide(); return end
-    local stacks, icons = ScanBags()
-    if bankStrip.Refresh(stacks, icons) then PlaceBankStrip() end
+    RefreshOne(bankStrip, BagsHost())
+    RefreshOne(takeStrip, BankWindowHost(), BankBags())
   end
 
-  -- Keep it beside the bags as they move, open or close (like the mail panel).
+  -- Follow the windows every frame (cheap: two position reads, and nothing moves unless they did).
   local watch = CreateFrame("Frame")
   watch:SetScript("OnUpdate", function(self, elapsed)
-    self.t = (self.t or 0) + elapsed
-    if self.t < 0.2 then return end
-    self.t = 0
     if not bankAt then return self:Hide() end
-    local strip = bankStrip.strip
-    if strip:IsShown() then
-      if not PlaceBankStrip() then strip:Hide() end
-    elseif BankHost() then
-      RefreshBank()
+    for _, pair in ipairs({ { bankStrip, BagsHost() }, { takeStrip, BankWindowHost() } }) do
+      local o, host = pair[1], pair[2]
+      if not host then
+        if o.strip:IsShown() then o.strip:Hide() end
+        o.waiting = true
+      elseif o.waiting or not o.strip:IsShown() then
+        -- a window just opened: refresh at most 5 times a second until there's something to show
+        self.t = (self.t or 0) + elapsed
+        if self.t >= 0.2 then self.t = 0; o.waiting = nil; RefreshBank() end
+      else
+        Place(o, host)
+      end
     end
   end)
   watch:Hide()
@@ -1572,7 +1625,13 @@ do
   -- Called from the bank and guild bank events (kept on the panel table: no room for more main-chunk locals).
   panel.SetBankAt = function(where)
     bankAt = where
-    if where then watch:Show(); RefreshBank() else bankStrip.strip:Hide(); watch:Hide() end
+    bankStrip.x, takeStrip.x = nil, nil
+    if where then
+      watch:Show()
+      RefreshBank()
+    else
+      bankStrip.strip:Hide(); takeStrip.strip:Hide(); watch:Hide()
+    end
   end
 
   -- /nezzmail item <item>: how the attach buttons see an item (for items that don't show up).
@@ -2705,7 +2764,7 @@ end)
     function() return DB.opt.reagentBag end, function(v) DB.opt.reagentBag = v end)
   CheckRow("Show buttons for categories I have none of",
     function() return DB.opt.showAllCats end, function(v) DB.opt.showAllCats = v end)
-  CheckRow("Deposit buttons on my bags at the bank",
+  CheckRow("Bank buttons (deposit on bags, withdraw on bank)",
     function() return DB.opt.bankButtons end, function(v) DB.opt.bankButtons = v end)
   Section("Buttons above the panel (and the \"unbound items\" button)")
   for i, k in ipairs(UNBOUND_KINDS) do
