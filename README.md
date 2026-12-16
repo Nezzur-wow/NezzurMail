@@ -16,7 +16,19 @@ When you open the **Send Mail** tab, a panel appears to the right of the mailbox
 Mail someone often who isn't your alt? Type their name in the To field and click the **star** beside it. They're saved under **Favorites**, and their class and level fill in once you've targeted or moused over them.
 
 ### Attach all in one click
-A row of buttons above the panel attaches every stack of one kind from your bags: **Cloth, Leather, Metal & Stone, Herbs, Enchanting, Cooking**, **other trade goods**, and **everything unbound** (anything that isn't soulbound). Choose what the unbound button includes in Options (or right-click it): BoE gear, trade goods, mage scrolls (Forever's undeciphered "Scroll: …" drops), writs (Craftsman's Writs and Sealed Writs), recipes, gems, bags, crates and lockboxes, food and drink, potions and flasks, other consumables, profession tools, class reagents and poisons (ankhs, powders, candles, runes, soul shards, rogue poisons), arrows and bullets, quest items, junk, and everything else. Food, potions, consumables, tools, class reagents, ammo, quest items and junk are left out by default. Each button shows how many stacks you have; it's grayed out when you have none. A letter holds 12 items, so if you have more, send the letter and click again. Soulbound items are skipped. Your reagent bag is included too (you can turn that off in Options).
+A strip of buttons above the panel attaches every stack of one kind from your bags. There's a button for each item category you tick under **Options → Item Categories**: the trade goods (**Cloth, Leather, Metal & Stone, Herbs, Enchanting, Cooking**, other trade goods), BoE gear, mage scrolls (Forever's undeciphered "Scroll: …" drops), writs (Craftsman's Writs and Sealed Writs), recipes, gems, bags, crates and lockboxes, food and drink, potions and flasks, other consumables, class reagents and poisons, arrows and bullets, and everything else. The first button, **everything unbound**, takes all the ticked categories at once.
+
+- Only categories you actually have get a button (or tick **Always show ALL category filter buttons**). Rows fill from the bottom left and the strip grows to fit.
+- Each button shows how many stacks are in your bags. Soulbound items, quest items, junk and profession tools are never attached.
+- **Changed your mind?** Categories in the letter light up in gold. Click a lit button to put just those items back in your bags, so "everything unbound" minus the herbs is two clicks.
+- A letter holds 12 items; if you have more, send it and click again. Your reagent bag is included (you can turn that off).
+- The small gear at the end of the strip opens the category settings.
+
+### Bank and guild bank
+While the bank or guild bank is open, the same category buttons sit on top of your bags (Bagnon's bag window too) and **deposit** that category in one click. At the bank, a second strip on the bank window **withdraws** a category into your bags. They follow the windows as you move them, and stop right away if the bank closes, so nothing is ever used or sold by mistake. Turn them off under Options → Item Categories.
+
+### Failed auctions on item tooltips
+Every auction that expires is counted when you collect it from the mailbox, along with the price it was listed at. Hover the item later and a small box under its tooltip shows how many times it failed to sell and the lowest price that didn't sell (per item for stacks). Turn it off under Options → General.
 
 ### Default recipient
 Pick one character, alt or favorite, to fill the To field automatically whenever you open Send Mail and after each letter you send. It's never filled in with the character you're playing.
@@ -55,7 +67,7 @@ The panel can be tucked away with its arrow button and brought back with the sma
 - `/nezzmail panel` — hide or show the alt panel
 - `/nezzmail unhide` — bring back characters you hid from the list
 - `/nezzmail forget Name` — remove a deleted character
-- `/nezzmail item [item]` — shift-click an item into the command to see which attach button takes it
+- `/nezzmail item [item]` — shift-click an item into the command to see which category button takes it
 - `/nezzmail debug` — show mail actions and gold changes in chat (for bug reports)
 
 ## Notes

@@ -1,5 +1,14 @@
 # Nezzur's Mail
 
+## 1.2.0
+
+- **A button for every item category.** The strip above the panel now has a button for each category you tick under Options (BoE gear, mage scrolls, writs, recipes, gems, bags, crates, food, potions, consumables, class reagents, ammo, everything else, plus the trade goods buttons). Only categories you have are shown (or tick "Always show ALL category filter buttons"). "Everything unbound" is always the first button, rows fill from the bottom left, and the strip is only as big as its buttons.
+- **Take a category back out of a letter.** Categories that are in the letter light up in gold with a count; click a lit button to put just those items back in your bags.
+- **Bank and guild bank buttons.** While the bank or guild bank is open, the category buttons sit on top of your bags (including Bagnon's bag window) and deposit a category in one click. At the bank, a second strip on the bank window withdraws a category. They follow the windows as you move them and stop at once if the bank closes. Guild bank withdrawals aren't included (daily limits and permissions).
+- **Failed auctions on item tooltips.** Expired auctions are counted when you collect them, with the price you listed at; a small box under the item's tooltip shows how many times it failed and the lowest price that didn't sell. Option under General.
+- **Quest items, junk and profession tools are never attached** (they're gone from the category list).
+- A small settings button at the end of every button strip; right-clicking a category button opens the same page. The Options page "Attaching" is now "Item Categories".
+
 ## 1.1.3
 
 - **The command is now `/nezzmail`** (or `/nezzurmail`), e.g. `/nezzmail options`. The old `/nmail` still works.
