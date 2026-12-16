@@ -1207,6 +1207,7 @@ do
 
   -- Take one category back out of the letter, one item per step (back to the bag slot it came from).
   local rjob
+  local djob -- the bank deposit job (below)
   local remover = CreateFrame("Frame")
   remover:Hide()
   remover:SetScript("OnUpdate", function(self, elapsed)
@@ -1230,7 +1231,7 @@ do
   end)
 
   local function Remove(c)
-    if job or rjob then return end
+    if job or rjob or djob then return end
     if InCombatLockdown and InCombatLockdown() then Print("Can't change attachments in combat."); return end
     if CursorHasItem() then Print("Put down the item on your cursor first."); return end
     rjob = { cat = c, done = 0, steps = 0 }
@@ -1239,7 +1240,7 @@ do
   end
 
   local function Attach(c)
-    if job or rjob then return end
+    if job or rjob or djob then return end
     if not (SendMailFrame and SendMailFrame:IsShown()) then return end
     if InCombatLockdown and InCombatLockdown() then Print("Can't attach items in combat."); return end
     if CursorHasItem() then Print("Put down the item on your cursor first."); return end
@@ -1253,134 +1254,326 @@ do
     runner:Show()
   end
 
-  local SIZE, GAP, PERROW = 26, 2, 8
-  local strip = CreateFrame("Frame", "NezzurMailAttach", panel, TEMPLATE)
-  strip:SetSize(W, SIZE + 12)
-  strip:SetPoint("BOTTOMLEFT", panel, "TOPLEFT", 0, 2)
-  if strip.SetBackdrop then
-    strip:SetBackdrop(BACKDROP)
-    strip:SetBackdropColor(0, 0, 0, 0.9)
+  -- At the bank or guild bank: deposit a category from your bags, one stack per step, the same
+  -- way a right-click does. Every step checks the bank is still open (and no vendor is), so an
+  -- item is never used, equipped or sold by mistake.
+  local bankAt -- "bank", "guild" or nil
+  local UseItem = C_Container and C_Container.UseContainerItem or UseContainerItem
+  local function BankName() return bankAt == "guild" and "guild bank" or "bank" end
+  local function SafeAtBank(where)
+    return bankAt ~= nil and bankAt == (where or bankAt) and UseItem ~= nil
+      and not (MerchantFrame and MerchantFrame:IsShown())
+      and not (InCombatLockdown and InCombatLockdown())
   end
 
-  -- Own hover label (we never write to GameTooltip)
-  local label = CreateFrame("Frame", nil, strip, TEMPLATE)
-  label:SetFrameStrata("TOOLTIP")
-  if label.SetBackdrop then
-    label:SetBackdrop(BACKDROP)
-    label:SetBackdropColor(0, 0, 0, 0.95)
-  end
-  label.text = label:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  label.text:SetPoint("CENTER")
-  label.text:SetJustifyH("LEFT")
-  label:Hide()
+  local depositor = CreateFrame("Frame")
+  depositor:Hide()
+  local RefreshBank -- the bank strip's refresh, set below
 
-  local function ShowLabel(b)
-    local c = b.cat
-    local text
-    if b.inLetter > 0 then
-      text = ("Take the %s out of this letter\n|cffaaaaaa%s attached|r"):format(c.label, Stacks(b.inLetter))
-    elseif b.n > 0 then
-      text = ("%s\n|cffaaaaaa%s in your bags, up to %d items per letter|r")
-        :format(c.tip or ("Attach all " .. c.label), Stacks(b.n), MAXSEND)
+  local function DepositDone(msg)
+    djob = nil
+    depositor:Hide()
+    if msg then Print(msg) end
+    if RefreshBank then RefreshBank() end
+  end
+
+  local function DepositSummary(j, extra)
+    local msg
+    if j.done > 0 then
+      msg = ("Deposited %s of %s in the %s."):format(Stacks(j.done), j.cat.label, j.name)
+      if j.failed > 0 then msg = msg .. " " .. Stacks(j.failed) .. " didn't go in." end
     else
-      text = "|cffaaaaaaNo " .. c.label .. " in your bags|r"
+      msg = ("Couldn't deposit your %s in the %s."):format(j.cat.label, j.name)
     end
-    if c.tip2 then text = text .. "\n|cffaaaaaa" .. c.tip2 .. "|r" end
-    label.text:SetText(text)
-    label:SetSize(label.text:GetStringWidth() + 16, label.text:GetStringHeight() + 12)
-    label:ClearAllPoints()
-    label:SetPoint("BOTTOMLEFT", b, "TOPLEFT", 0, 4)
-    label:Show()
+    return extra and (msg .. " " .. extra) or msg
   end
 
-  local buttons = {}
-  for i, c in ipairs(CATS) do
-    local b = CreateFrame("Button", nil, strip)
-    b:SetSize(SIZE, SIZE)
-    b.icon = b:CreateTexture(nil, "ARTWORK")
-    b.icon:SetAllPoints()
-    b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-    -- Gold border while some of this category is in the letter.
-    b.glow = b:CreateTexture(nil, "OVERLAY")
-    b.glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
-    b.glow:SetBlendMode("ADD")
-    b.glow:SetVertexColor(1, 0.82, 0.2)
-    b.glow:SetPoint("CENTER")
-    b.glow:SetSize(SIZE * 1.8, SIZE * 1.8)
-    b.glow:Hide()
-    b.count = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
-    b.count:SetPoint("BOTTOMRIGHT", -1, 1)
-    b.letter = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
-    b.letter:SetPoint("TOPLEFT", 1, -1)
-    b.letter:SetTextColor(1, 0.82, 0.2)
-    b.cat, b.n, b.inLetter = c, 0, 0
-    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    b:SetScript("OnClick", function(_, btn)
-      if btn == "RightButton" then
-        if OpenOptions then OpenOptions("Attaching") end
-      elseif b.inLetter > 0 then
-        Remove(c)
+  depositor:SetScript("OnUpdate", function(self, elapsed)
+    self.t = (self.t or 0) + elapsed
+    if self.t < 0.15 then return end
+    self.t = 0
+    local j = djob
+    if not j then return self:Hide() end
+    if not SafeAtBank(j.where) then return DepositDone(j.done > 0 and DepositSummary(j, "Stopped: the " .. j.name .. " closed.") or nil) end
+    local p = j.pending
+    if p then
+      local ok, link, locked = pcall(SlotInfo, p[1], p[2])
+      if not ok or link ~= p.link then
+        j.done, j.pending, j.misses = j.done + 1, nil, 0 -- it went in
+      elseif locked then
+        if GetTime() - p.t < 3 then return end -- still moving
+        j.failed, j.pending = j.failed + 1, nil
       else
-        Attach(c)
+        if GetTime() - p.t < 0.6 then return end
+        j.failed, j.pending, j.misses = j.failed + 1, nil, j.misses + 1 -- it stayed in your bags
+        if j.misses >= 3 then return DepositDone(DepositSummary(j, "The " .. j.name .. " may be full.")) end
       end
-    end)
-    b:SetScript("OnEnter", function() ShowLabel(b) end)
-    b:SetScript("OnLeave", function() label:Hide() end)
-    buttons[i] = b
-  end
-
-  -- Which buttons to show: ticked categories you have in your bags or in the letter
-  -- (or every ticked one, if Options says so).
-  local function Wanted(b)
-    if not Ticked(b.cat) then return false end
-    return DB.opt.showAllCats or b.n > 0 or b.inLetter > 0
-  end
-
-  -- Lay out the shown buttons from the bottom left: each row fills left to right, and new rows
-  -- go on top. The strip grows or shrinks to fit (and hides when there's nothing to show).
-  local function Layout()
-    local shown = {}
-    for _, b in ipairs(buttons) do
-      if Wanted(b) then shown[#shown + 1] = b else b:Hide() end
     end
-    if #shown == 0 then strip:Hide(); return end
-    local rows = math.ceil(#shown / PERROW)
-    strip:SetHeight(rows * (SIZE + GAP) - GAP + 12)
-    for i, b in ipairs(shown) do
-      local row, col = floor((i - 1) / PERROW), (i - 1) % PERROW
-      b:ClearAllPoints()
-      b:SetPoint("BOTTOMLEFT", 6 + col * (SIZE + GAP), 6 + row * (SIZE + GAP))
-      b:Show()
+    for _, st in ipairs((ScanBags())[j.cat]) do
+      local k = st[1] * 1000 + st[2]
+      if not j.tried[k] and not st[3] then
+        j.tried[k] = true
+        local ok, link = pcall(SlotInfo, st[1], st[2])
+        if ok and link then
+          UseItem(st[1], st[2])
+          j.pending = { st[1], st[2], link = link, t = GetTime() }
+          return
+        end
+      end
     end
-    strip:Show()
+    DepositDone(DepositSummary(j))
+  end)
+
+  local function Deposit(c)
+    if djob then return end
+    if not SafeAtBank() then
+      if InCombatLockdown and InCombatLockdown() then Print("Can't deposit items in combat.") end
+      return
+    end
+    if CursorHasItem() then Print("Put down the item on your cursor first."); return end
+    djob = { cat = c, where = bankAt, name = BankName(), tried = {}, done = 0, failed = 0, misses = 0 }
+    depositor.t = 1
+    depositor:Show()
   end
 
-  -- Refresh counts, what's in the letter, the layout and the icons
-  -- (on panel show, whenever your bags or the letter change, and when Options change).
+  -- A strip of category buttons. mode "mail": attach to the letter (or take back out);
+  -- mode "bank": deposit in the bank or guild bank.
+  local SIZE, GAP = 26, 2
+  local function MakeStrip(name, parent, mode)
+    local o = { perRow = 8, buttons = {} }
+    local strip = CreateFrame("Frame", name, parent, TEMPLATE)
+    o.strip = strip
+    strip:SetSize(W, SIZE + 12)
+    if strip.SetBackdrop then
+      strip:SetBackdrop(BACKDROP)
+      strip:SetBackdropColor(0, 0, 0, 0.9)
+    end
+
+    -- Own hover label (we never write to GameTooltip)
+    local label = CreateFrame("Frame", nil, strip, TEMPLATE)
+    label:SetFrameStrata("TOOLTIP")
+    if label.SetBackdrop then
+      label:SetBackdrop(BACKDROP)
+      label:SetBackdropColor(0, 0, 0, 0.95)
+    end
+    label.text = label:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    label.text:SetPoint("CENTER")
+    label.text:SetJustifyH("LEFT")
+    label:Hide()
+    o.label = label
+
+    local function ShowLabel(b)
+      local c = b.cat
+      local text
+      if mode == "bank" then
+        if b.n > 0 then
+          text = ("%s in the %s\n|cffaaaaaa%s in your bags|r"):format(
+            c.all and "Deposit everything unbound that's ticked" or ("Deposit all " .. c.label), BankName(), Stacks(b.n))
+        else
+          text = "|cffaaaaaaNo " .. c.label .. " in your bags|r"
+        end
+        if c.all then text = text .. "\n|cffaaaaaaRight-click: choose the categories|r" end
+      else
+        if b.inLetter > 0 then
+          text = ("Take the %s out of this letter\n|cffaaaaaa%s attached|r"):format(c.label, Stacks(b.inLetter))
+        elseif b.n > 0 then
+          text = ("%s\n|cffaaaaaa%s in your bags, up to %d items per letter|r")
+            :format(c.tip or ("Attach all " .. c.label), Stacks(b.n), MAXSEND)
+        else
+          text = "|cffaaaaaaNo " .. c.label .. " in your bags|r"
+        end
+        if c.tip2 then text = text .. "\n|cffaaaaaa" .. c.tip2 .. "|r" end
+      end
+      label.text:SetText(text)
+      label:SetSize(label.text:GetStringWidth() + 16, label.text:GetStringHeight() + 12)
+      label:ClearAllPoints()
+      label:SetPoint("BOTTOMLEFT", b, "TOPLEFT", 0, 4)
+      label:Show()
+    end
+    o.ShowLabel = ShowLabel
+
+    for i, c in ipairs(CATS) do
+      local b = CreateFrame("Button", nil, strip)
+      b:SetSize(SIZE, SIZE)
+      b.icon = b:CreateTexture(nil, "ARTWORK")
+      b.icon:SetAllPoints()
+      b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+      b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+      -- Gold border while some of this category is in the letter.
+      b.glow = b:CreateTexture(nil, "OVERLAY")
+      b.glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+      b.glow:SetBlendMode("ADD")
+      b.glow:SetVertexColor(1, 0.82, 0.2)
+      b.glow:SetPoint("CENTER")
+      b.glow:SetSize(SIZE * 1.8, SIZE * 1.8)
+      b.glow:Hide()
+      b.count = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+      b.count:SetPoint("BOTTOMRIGHT", -1, 1)
+      b.letter = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+      b.letter:SetPoint("TOPLEFT", 1, -1)
+      b.letter:SetTextColor(1, 0.82, 0.2)
+      b.cat, b.n, b.inLetter, b.mode = c, 0, 0, mode
+      b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+      b:SetScript("OnClick", function(_, btn)
+        if btn == "RightButton" then
+          if OpenOptions then OpenOptions("Attaching") end
+        elseif mode == "bank" then
+          Deposit(c)
+        elseif b.inLetter > 0 then
+          Remove(c)
+        else
+          Attach(c)
+        end
+      end)
+      b:SetScript("OnEnter", function() ShowLabel(b) end)
+      b:SetScript("OnLeave", function() label:Hide() end)
+      o.buttons[i] = b
+    end
+
+    -- Which buttons to show: ticked categories you have in your bags or in the letter
+    -- (or every ticked one, if Options says so).
+    local function Wanted(b)
+      if not Ticked(b.cat) then return false end
+      return DB.opt.showAllCats or b.n > 0 or b.inLetter > 0
+    end
+
+    -- Lay out from the bottom left, "everything unbound" always first: each row fills left to
+    -- right and new rows go on top. The strip grows or shrinks to fit (hidden when empty).
+    function o.Layout()
+      local shown = {}
+      local all = o.buttons[#o.buttons] -- "unbound items" is the last category
+      if Wanted(all) then shown[1] = all else all:Hide() end
+      for i = 1, #o.buttons - 1 do
+        local b = o.buttons[i]
+        if Wanted(b) then shown[#shown + 1] = b else b:Hide() end
+      end
+      if #shown == 0 then strip:Hide(); return false end
+      local per = o.perRow
+      local rows = math.ceil(#shown / per)
+      strip:SetHeight(rows * (SIZE + GAP) - GAP + 12)
+      for i, b in ipairs(shown) do
+        local row, col = floor((i - 1) / per), (i - 1) % per
+        b:ClearAllPoints()
+        b:SetPoint("BOTTOMLEFT", 6 + col * (SIZE + GAP), 6 + row * (SIZE + GAP))
+        b:Show()
+      end
+      strip:Show()
+      return true
+    end
+
+    -- Counts, what's in the letter, the layout and the icons.
+    function o.Refresh(stacks, icons, inLetter)
+      for _, b in ipairs(o.buttons) do
+        local n = 0
+        for _, st in ipairs(stacks[b.cat]) do if not st[3] then n = n + 1 end end -- locked = attached or moving
+        b.n, b.inLetter = n, inLetter and #inLetter[b.cat] or 0
+      end
+      local any = o.Layout()
+      for _, b in ipairs(o.buttons) do
+        local n = b.n
+        b.icon:SetTexture((not b.cat.fixedIcon and icons[b.cat]) or ("Interface\\Icons\\" .. b.cat.icon))
+        local active = n > 0 or b.inLetter > 0
+        b.icon:SetDesaturated(not active)
+        b.icon:SetAlpha(active and 1 or 0.45)
+        b.count:SetText(n > 0 and n or "")
+        b.letter:SetText(b.inLetter > 0 and b.inLetter or "")
+        b.glow:SetShown(b.inLetter > 0)
+        if b:IsShown() and b:IsMouseOver() and label:IsShown() then ShowLabel(b) end
+      end
+      return any
+    end
+    return o
+  end
+
+  -- Above the Send Mail panel.
+  local mailStrip = MakeStrip("NezzurMailAttach", panel, "mail")
+  mailStrip.strip:SetPoint("BOTTOMLEFT", panel, "TOPLEFT", 0, 2)
+
+  -- Refresh the mail buttons (on panel show, whenever your bags or the letter change, and when Options change).
   UpdateAttach = function()
-    if not panel:IsVisible() then return end
-    local stacks, icons = ScanBags()
-    local inLetter = LetterContents()
-    for _, b in ipairs(buttons) do
-      local n = 0
-      for _, st in ipairs(stacks[b.cat]) do if not st[3] then n = n + 1 end end -- locked = already attached
-      b.n, b.inLetter = n, #inLetter[b.cat]
+    if panel:IsVisible() then
+      local stacks, icons = ScanBags()
+      mailStrip.Refresh(stacks, icons, LetterContents())
     end
-    Layout()
-    for _, b in ipairs(buttons) do
-      local n = b.n
-      b.icon:SetTexture((not b.cat.fixedIcon and icons[b.cat]) or ("Interface\\Icons\\" .. b.cat.icon))
-      local active = n > 0 or b.inLetter > 0
-      b.icon:SetDesaturated(not active)
-      b.icon:SetAlpha(active and 1 or 0.45)
-      b.count:SetText(n > 0 and n or "")
-      b.letter:SetText(b.inLetter > 0 and b.inLetter or "")
-      b.glow:SetShown(b.inLetter > 0)
-      if b:IsShown() and b:IsMouseOver() and label:IsShown() then ShowLabel(b) end
-    end
+    if RefreshBank then RefreshBank() end
   end
   panel:HookScript("OnShow", function() UpdateAttach() end)
+
+  -- On top of your bags while the bank or guild bank is open: Bagnon's bag window if it's open,
+  -- else the game's bags, else the bank window itself. Placed by screen coordinates.
+  local bankStrip = MakeStrip("NezzurMailDeposit", UIParent, "bank")
+  bankStrip.strip:SetFrameStrata("DIALOG")
+  bankStrip.strip:Hide()
+
+  local function BagnonWindow(id)
+    local B = _G.Bagnon
+    local F = type(B) == "table" and B.Frames
+    if type(F) ~= "table" or type(F.Get) ~= "function" then return end
+    local ok, f = pcall(F.Get, F, id)
+    if ok and type(f) == "table" and f[0] and f.IsShown and f:IsShown() then return f end
+  end
+
+  local function GameBags()
+    if ContainerFrameCombinedBags and ContainerFrameCombinedBags:IsShown() then return ContainerFrameCombinedBags end
+    local best
+    for i = 1, NUM_CONTAINER_FRAMES or 13 do
+      local f = _G["ContainerFrame" .. i]
+      if f and f:IsShown() and f:GetTop() and (not best or f:GetTop() > best:GetTop()) then best = f end
+    end
+    return best
+  end
+
+  local function BankHost()
+    return BagnonWindow("inventory") or GameBags()
+      or BagnonWindow(bankAt == "guild" and "guild" or "bank")
+      or (bankAt == "guild" and GuildBankFrame and GuildBankFrame:IsShown() and GuildBankFrame)
+      or (bankAt == "bank" and BankFrame and BankFrame:IsShown() and BankFrame) or nil
+  end
+
+  local function PlaceBankStrip()
+    local host = BankHost()
+    local strip = bankStrip.strip
+    if not host then strip:Hide(); return false end
+    local l, t, w = host:GetLeft(), host:GetTop(), host:GetWidth()
+    if not l or not t or not w then return false end
+    local sc = host:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    local width = max(floor(w * sc), 12 + 4 * (SIZE + GAP))
+    local per = max(4, floor((width - 12 + GAP) / (SIZE + GAP)))
+    if per ~= bankStrip.perRow then bankStrip.perRow = per; bankStrip.Layout() end
+    strip:SetWidth(width)
+    strip:ClearAllPoints()
+    strip:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", floor(l * sc), floor(t * sc) + 2)
+    return true
+  end
+
+  RefreshBank = function()
+    local strip = bankStrip.strip
+    if not bankAt or DB.opt.bankButtons == false or not BankHost() then strip:Hide(); return end
+    local stacks, icons = ScanBags()
+    if bankStrip.Refresh(stacks, icons) then PlaceBankStrip() end
+  end
+
+  -- Keep it beside the bags as they move, open or close (like the mail panel).
+  local watch = CreateFrame("Frame")
+  watch:SetScript("OnUpdate", function(self, elapsed)
+    self.t = (self.t or 0) + elapsed
+    if self.t < 0.2 then return end
+    self.t = 0
+    if not bankAt then return self:Hide() end
+    local strip = bankStrip.strip
+    if strip:IsShown() then
+      if not PlaceBankStrip() then strip:Hide() end
+    elseif BankHost() then
+      RefreshBank()
+    end
+  end)
+  watch:Hide()
+
+  -- Called from the bank and guild bank events (kept on the panel table: no room for more main-chunk locals).
+  panel.SetBankAt = function(where)
+    bankAt = where
+    if where then watch:Show(); RefreshBank() else bankStrip.strip:Hide(); watch:Hide() end
+  end
 
   -- /nezzmail item <item>: how the attach buttons see an item (for items that don't show up).
   -- Kept on the panel table: the main chunk has no room for another local.
@@ -2056,7 +2249,7 @@ function handlers.ADDON_LOADED(name)
   DB.posts = DB.posts or {}
   DB.opt = DB.opt or {}
   if DB.summary ~= nil then DB.opt.summary = DB.summary; DB.summary = nil end -- 0.3.x setting
-  for k, v in pairs({ summary = true, ah = true, sales = true, gold = "detail", items = "names", reagentBag = true, failTips = true, showAllCats = false }) do
+  for k, v in pairs({ summary = true, ah = true, sales = true, gold = "detail", items = "names", reagentBag = true, failTips = true, showAllCats = false, bankButtons = true }) do
     if DB.opt[k] == nil then DB.opt[k] = v end
   end
   DB.opt.unbound = DB.opt.unbound or {}
@@ -2194,6 +2387,21 @@ end
 function handlers.AUCTION_HOUSE_SHOW()
   ah = { money = GetMoney(), spent = 0, back = 0 }
   LearnBags()
+end
+
+-- Bank and guild bank: show the deposit buttons on your bags while one is open.
+local function AtBank(where) if panel.SetBankAt then panel.SetBankAt(where) end end
+function handlers.BANKFRAME_OPENED() AtBank("bank") end
+function handlers.BANKFRAME_CLOSED() AtBank(nil) end
+function handlers.GUILDBANKFRAME_OPENED() AtBank("guild") end
+function handlers.GUILDBANKFRAME_CLOSED() AtBank(nil) end
+function handlers.PLAYER_INTERACTION_MANAGER_FRAME_SHOW(kind)
+  local T = Enum and Enum.PlayerInteractionType
+  if T and kind == T.GuildBanker then AtBank("guild") elseif T and kind == T.Banker then AtBank("bank") end
+end
+function handlers.PLAYER_INTERACTION_MANAGER_FRAME_HIDE(kind)
+  local T = Enum and Enum.PlayerInteractionType
+  if T and (kind == T.GuildBanker or kind == T.Banker) then AtBank(nil) end
 end
 
 function handlers.MAIL_SEND_INFO_UPDATE()
@@ -2490,13 +2698,15 @@ end)
 
   -- Attaching
   Page("Attaching", function()
-    DB.opt.reagentBag, DB.opt.showAllCats = true, false
+    DB.opt.reagentBag, DB.opt.showAllCats, DB.opt.bankButtons = true, false, true
     for _, k in ipairs(UNBOUND_KINDS) do DB.opt.unbound[k.key] = k.on end
   end)
   CheckRow("Include items in my reagent bag",
     function() return DB.opt.reagentBag end, function(v) DB.opt.reagentBag = v end)
   CheckRow("Show buttons for categories I have none of",
     function() return DB.opt.showAllCats end, function(v) DB.opt.showAllCats = v end)
+  CheckRow("Deposit buttons on my bags at the bank",
+    function() return DB.opt.bankButtons end, function(v) DB.opt.bankButtons = v end)
   Section("Buttons above the panel (and the \"unbound items\" button)")
   for i, k in ipairs(UNBOUND_KINDS) do
     CheckRow(k.label, function() return DB.opt.unbound[k.key] end,
