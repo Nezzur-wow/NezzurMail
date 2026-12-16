@@ -1451,7 +1451,7 @@ do
       b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
       b:SetScript("OnClick", function(_, btn)
         if btn == "RightButton" then
-          if OpenOptions then OpenOptions("Attaching") end
+          if OpenOptions then OpenOptions("Item Categories") end
         elseif mode == "bank" then
           Deposit(c)
         elseif mode == "withdraw" then
@@ -1467,7 +1467,7 @@ do
       o.buttons[i] = b
     end
 
-    -- A small settings button, always the last one in the strip: opens Options on the Attaching page.
+    -- A small settings button, always the last one in the strip: opens Options on the Item Categories page.
     local COG = 16
     local cog = CreateFrame("Button", nil, strip)
     cog:SetSize(COG, COG)
@@ -1476,7 +1476,7 @@ do
     cog.icon:SetTexture("Interface\\Icons\\Trade_Engineering")
     cog.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     cog:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-    cog:SetScript("OnClick", function() if OpenOptions then OpenOptions("Attaching") end end)
+    cog:SetScript("OnClick", function() if OpenOptions then OpenOptions("Item Categories") end end)
     cog:SetScript("OnEnter", function()
       label.text:SetText("Settings\n|cffaaaaaaChoose the categories and these buttons' options|r")
       label:SetSize(label.text:GetStringWidth() + 16, label.text:GetStringHeight() + 12)
@@ -2778,18 +2778,18 @@ end)
     { "hide", "Don't show" },
   })
 
-  -- Attaching
-  Page("Attaching", function()
+  -- Item Categories
+  Page("Item Categories", function()
     DB.opt.reagentBag, DB.opt.showAllCats, DB.opt.bankButtons = true, false, true
     for _, k in ipairs(UNBOUND_KINDS) do DB.opt.unbound[k.key] = k.on end
   end)
   CheckRow("Include items in my reagent bag",
     function() return DB.opt.reagentBag end, function(v) DB.opt.reagentBag = v end)
-  CheckRow("Show buttons for categories I have none of",
+  CheckRow("Always show ALL category filter buttons",
     function() return DB.opt.showAllCats end, function(v) DB.opt.showAllCats = v end)
-  CheckRow("Bank buttons (deposit on bags, withdraw on bank)",
+  CheckRow("Deposit and withdraw buttons at the bank",
     function() return DB.opt.bankButtons end, function(v) DB.opt.bankButtons = v end)
-  Section("Buttons above the panel (and the \"unbound items\" button)")
+  Section("Categories (each gets a button; \"unbound items\" takes them all)")
   for i, k in ipairs(UNBOUND_KINDS) do
     CheckRow(k.label, function() return DB.opt.unbound[k.key] end,
       function(v) DB.opt.unbound[k.key] = v end, (i - 1) % 2 + 1)
@@ -2849,7 +2849,7 @@ end)
   end
 
   OpenOptions = function(title)
-    if title then -- open on a page by title (e.g. "Attaching" from the attach buttons)
+    if title then -- open on a page by title (e.g. "Item Categories" from the category buttons)
       for i, pg in ipairs(pages) do if pg.title == title then current = i end end
       if f:IsShown() then ShowPage(current); OptionsRefresh(); return end
     elseif f:IsShown() then f:Hide(); return end
