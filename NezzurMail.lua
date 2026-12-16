@@ -1467,6 +1467,26 @@ do
       o.buttons[i] = b
     end
 
+    -- A small settings button, always the last one in the strip: opens Options on the Attaching page.
+    local COG = 16
+    local cog = CreateFrame("Button", nil, strip)
+    cog:SetSize(COG, COG)
+    cog.icon = cog:CreateTexture(nil, "ARTWORK")
+    cog.icon:SetAllPoints()
+    cog.icon:SetTexture("Interface\\Icons\\Trade_Engineering")
+    cog.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    cog:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    cog:SetScript("OnClick", function() if OpenOptions then OpenOptions("Attaching") end end)
+    cog:SetScript("OnEnter", function()
+      label.text:SetText("Settings\n|cffaaaaaaChoose the categories and these buttons' options|r")
+      label:SetSize(label.text:GetStringWidth() + 16, label.text:GetStringHeight() + 12)
+      label:ClearAllPoints()
+      label:SetPoint("BOTTOMLEFT", cog, "TOPLEFT", 0, 4)
+      label:Show()
+    end)
+    cog:SetScript("OnLeave", function() label:Hide() end)
+    o.cog = cog
+
     -- Which buttons to show: ticked categories you have in your bags or in the letter
     -- (or every ticked one, if Options says so).
     local function Wanted(b)
@@ -1485,14 +1505,17 @@ do
         if Wanted(b) then shown[#shown + 1] = b else b:Hide() end
       end
       if #shown == 0 then strip:Hide(); return false end
+      local nButtons = #shown
+      shown[#shown + 1] = cog -- takes the next slot, after the last button
       local per = o.perRow
       local rows = math.ceil(#shown / per)
       local cols = min(per, #shown)
       strip:SetSize(cols * (SIZE + GAP) - GAP + 12, rows * (SIZE + GAP) - GAP + 12) -- only as big as its buttons
       for i, b in ipairs(shown) do
         local row, col = floor((i - 1) / per), (i - 1) % per
+        local inset = i > nButtons and floor((SIZE - COG) / 2) or 0 -- the smaller cog sits in the middle of its slot
         b:ClearAllPoints()
-        b:SetPoint("BOTTOMLEFT", 6 + col * (SIZE + GAP), 6 + row * (SIZE + GAP))
+        b:SetPoint("BOTTOMLEFT", 6 + col * (SIZE + GAP) + inset, 6 + row * (SIZE + GAP) + inset)
         b:Show()
       end
       strip:Show()
