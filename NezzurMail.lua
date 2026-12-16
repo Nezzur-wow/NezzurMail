@@ -1478,6 +1478,177 @@ local function OnTakeMoney(i)
   end
 end
 
+-- Failed (expired) auctions, per item: how many times, and the lowest price that didn't sell.
+-- The price comes from the moment you post (the expired mail doesn't carry it), so posts are
+-- remembered for a few days and matched to the expired item when you collect it.
+local POST_KEEP = 4 * 86400
+
+local function ItemID(link)
+  if type(link) ~= "string" or Secret(link) then return end
+  return tonumber(link:match("item:(%d+)"))
+end
+
+local function RememberPost(link, count, price, stacks)
+  local id = ItemID(link)
+  count, price = Num(count), Num(price)
+  if not id or count <= 0 then return end
+  local list = DB.posts[id] or {}
+  DB.posts[id] = list
+  local now = time()
+  for _ = 1, max(1, Num(stacks)) do list[#list + 1] = { t = now, count = count, price = price } end
+  while #list > 50 do table.remove(list, 1) end
+  Dbg(("posted %s x%d at %s"):format(link, count, Coins(price)))
+end
+
+local function PrunePosts()
+  local cutoff = time() - POST_KEEP
+  for id, list in pairs(DB.posts) do
+    for i = #list, 1, -1 do if list[i].t < cutoff then table.remove(list, i) end end
+    if #list == 0 then DB.posts[id] = nil end
+  end
+end
+
+-- The oldest remembered post of this item, preferring one with the same stack size.
+local function TakePost(id, count)
+  local list = DB.posts[id]
+  if not list then return end
+  local pick
+  for i, p in ipairs(list) do if p.count == count then pick = i; break end end
+  pick = pick or 1
+  local p = table.remove(list, pick)
+  if #list == 0 then DB.posts[id] = nil end
+  return p
+end
+
+local function RecordFail(link, count)
+  local id = ItemID(link) or ItemID(LinkFor(link)) -- a plain name when the mail gave no link
+  if not id then return end
+  local f = DB.fails[id] or { n = 0 }
+  DB.fails[id] = f
+  f.n, f.last = f.n + 1, time()
+  local p = TakePost(id, count)
+  if p and p.price > 0 and p.count > 0 then
+    local each = p.price / p.count
+    if not f.low or each < f.low then f.low, f.lowCount, f.lowTotal = each, p.count, p.price end
+  end
+  Dbg(("expired: %s x%d (%s)"):format(link, count, p and Coins(p.price) or "price not seen"))
+end
+
+-- Posting hooks: whichever auction API this client has.
+local function SellSlotLink()
+  local name
+  if GetAuctionSellItemInfo then name = GetAuctionSellItemInfo() end
+  if type(name) ~= "string" or Secret(name) then return end
+  return LinkFor(name)
+end
+
+local function LocationLink(loc)
+  if C_Item and C_Item.GetItemLink and loc then
+    local ok, l = pcall(C_Item.GetItemLink, loc)
+    if ok then return l end
+  end
+end
+
+local function HookPosting()
+  if type(StartAuction) == "function" then
+    hooksecurefunc("StartAuction", function(minBid, buyout, _, stackSize, numStacks)
+      local ok, err = pcall(function()
+        local price = Num(buyout) > 0 and Num(buyout) or Num(minBid)
+        RememberPost(SellSlotLink(), stackSize or 1, price, numStacks)
+      end)
+      if not ok then Report("StartAuction", err) end
+    end)
+  end
+  local AH = C_AuctionHouse
+  if AH and type(AH.PostItem) == "function" then
+    hooksecurefunc(AH, "PostItem", function(loc, _, quantity, bid, buyout)
+      local ok, err = pcall(function()
+        local price = Num(buyout) > 0 and Num(buyout) or Num(bid)
+        RememberPost(LocationLink(loc), quantity or 1, price)
+      end)
+      if not ok then Report("PostItem", err) end
+    end)
+  end
+  if AH and type(AH.PostCommodity) == "function" then
+    hooksecurefunc(AH, "PostCommodity", function(loc, _, quantity, unitPrice)
+      local ok, err = pcall(function()
+        RememberPost(LocationLink(loc), quantity or 1, Num(unitPrice) * Num(quantity))
+      end)
+      if not ok then Report("PostCommodity", err) end
+    end)
+  end
+end
+
+-- Our own small box under the item tooltip (we never write to GameTooltip itself).
+local failTip = CreateFrame("Frame", "NezzurMailFailTip", UIParent, TEMPLATE)
+failTip:SetFrameStrata("TOOLTIP")
+failTip:SetClampedToScreen(true)
+failTip:Hide()
+if failTip.SetBackdrop then
+  failTip:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 14,
+    insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+  failTip:SetBackdropColor(0.06, 0.06, 0.1, 0.92)
+  failTip:SetBackdropBorderColor(0.6, 0.6, 0.7, 1)
+end
+failTip.line1 = failTip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+failTip.line1:SetPoint("TOPLEFT", 9, -8)
+failTip.line1:SetJustifyH("LEFT")
+failTip.line2 = failTip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+failTip.line2:SetPoint("TOPLEFT", failTip.line1, "BOTTOMLEFT", 0, -3)
+failTip.line2:SetJustifyH("LEFT")
+
+local function PlaceFailTip()
+  local owner = failTip.owner
+  if not owner or not owner:IsShown() then failTip:Hide(); return end
+  local l, b, w = owner:GetLeft(), owner:GetBottom(), owner:GetWidth()
+  if not l or not b or not w then return end
+  local s = owner:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  local width = max(floor(w * s), floor(max(failTip.line1:GetStringWidth(), failTip.line2:GetStringWidth()) + 18))
+  failTip:SetSize(width, 40)
+  failTip:ClearAllPoints()
+  failTip:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", floor(l * s), floor(b * s) + 1)
+end
+failTip:SetScript("OnUpdate", PlaceFailTip)
+
+local function ShowFailTip(tooltip, id)
+  local f = DB.opt.failTips and id and DB.fails[id]
+  if not f then
+    if failTip.owner == tooltip then failTip:Hide() end
+    return
+  end
+  failTip.owner = tooltip
+  failTip.line1:SetText(("|cff3fc7ebNezzur's Mail:|r failed at auction %d time%s"):format(f.n, f.n == 1 and "" or "s"))
+  if f.low then
+    local each = Coins(floor(f.low + 0.5), true)
+    local text = "Lowest failed price: " .. each .. ((f.lowCount or 1) > 1 and " each" or "")
+    if (f.lowCount or 1) > 1 then text = text .. " (" .. f.lowCount .. " for " .. Coins(f.lowTotal, true) .. ")" end
+    failTip.line2:SetText(text)
+  else
+    failTip.line2:SetText("|cff999999Lowest failed price: not recorded|r")
+  end
+  failTip:Show()
+  PlaceFailTip()
+end
+
+local function HookTooltips()
+  if not (TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall) then
+    Dbg("TooltipDataProcessor doesn't exist in this client: no failed-auction tooltips")
+    return
+  end
+  local allTypes = TooltipDataProcessor.AllTypes or "ALL"
+  local itemType = Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item
+  TooltipDataProcessor.AddTooltipPostCall(allTypes, function(tooltip, data)
+    if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
+    local ok, err = pcall(function()
+      local id
+      if data and not Secret(data) and data.type == itemType and not Secret(data.id) then id = tonumber(data.id) end
+      ShowFailTip(tooltip, id)
+    end)
+    if not ok then Report("item tooltip", err) end
+  end)
+end
+
 local function OnTakeItem(i, a)
   if not S then return end
   a = tonumber(a)
@@ -1487,6 +1658,7 @@ local function OnTakeItem(i, a)
   if not it or seen["i" .. i .. ":" .. a] then return end
   seen["i" .. i .. ":" .. a] = true
   lastTake = AddItem(S.inI, ITEM_LABEL[e.kind] or ("From " .. e.sender), it.link, it.count)
+  if e.kind == "ah_expired" then RecordFail(it.link, it.count) end
   if lastTake then lastTake.key = "i" .. i .. ":" .. a end
   if e.cod > 0 and not seen["c" .. i] then
     seen["c" .. i] = true
@@ -1739,9 +1911,11 @@ function handlers.ADDON_LOADED(name)
   DB.seen = DB.seen or {}
   DB.sales = DB.sales or {}
   DB.links = DB.links or {}
+  DB.fails = DB.fails or {}
+  DB.posts = DB.posts or {}
   DB.opt = DB.opt or {}
   if DB.summary ~= nil then DB.opt.summary = DB.summary; DB.summary = nil end -- 0.3.x setting
-  for k, v in pairs({ summary = true, ah = true, sales = true, gold = "detail", items = "names", reagentBag = true }) do
+  for k, v in pairs({ summary = true, ah = true, sales = true, gold = "detail", items = "names", reagentBag = true, failTips = true }) do
     if DB.opt[k] == nil then DB.opt[k] = v end
   end
   DB.opt.unbound = DB.opt.unbound or {}
@@ -1784,6 +1958,9 @@ function handlers.PLAYER_LOGIN()
   Hook("TakeInboxMoney", OnTakeMoney)
   Hook("TakeInboxItem", OnTakeItem)
   Hook("AutoLootMailItem", OnAutoLoot)
+  HookPosting()
+  HookTooltips()
+  PrunePosts()
 end
 
 function handlers.PLAYER_LEVEL_UP(level)
@@ -2179,9 +2356,11 @@ end)
   end
 
   -- General
-  Page("General", function() DB.panelHidden, DB.debug = nil, nil end)
+  Page("General", function() DB.panelHidden, DB.debug, DB.opt.failTips = nil, nil, true end)
   CheckRow("Show the alt panel beside Send Mail",
     function() return not DB.panelHidden end, function(v) DB.panelHidden = (not v) or nil end)
+  CheckRow("Failed auctions on item tooltips",
+    function() return DB.opt.failTips end, function(v) DB.opt.failTips = v end)
   CheckRow("Debug messages in chat",
     function() return DB.debug end, function(v) DB.debug = v or nil end)
 
