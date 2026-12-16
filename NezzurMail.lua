@@ -932,26 +932,26 @@ end
 ---------------------------------------------------------------------------
 -- Attach buttons: one row above the panel ("Attach all Cloth", ...)
 ---------------------------------------------------------------------------
--- What the "unbound items" button may attach, chosen in Options (DB.opt.unbound[key]).
+-- Categories of unbound items, chosen in Options (DB.opt.unbound[key]). Each ticked one gets its
+-- own button (Trade goods shows the trade goods buttons instead), and the "unbound items" button
+-- attaches all the ticked ones. Quest items, junk and profession tools are never attached.
 local UNBOUND_KINDS = {
-  { key = "gear", label = "BoE gear", on = true },
+  { key = "gear", label = "BoE gear", on = true, icon = "INV_Chest_Chain" },
   { key = "trade", label = "Trade goods", on = true },
-  { key = "magescrolls", label = "Mage scrolls", on = true },
-  { key = "writs", label = "Writs", on = true },
-  { key = "recipes", label = "Recipes", on = true },
-  { key = "gems", label = "Gems", on = true },
-  { key = "bags", label = "Bags", on = true },
-  { key = "crates", label = "Crates and lockboxes", on = true },
-  { key = "food", label = "Food and drink", on = false },
-  { key = "potions", label = "Potions and flasks", on = false },
-  { key = "consumables", label = "Other consumables", on = false },
-  { key = "tools", label = "Profession tools", on = false },
-  { key = "classreagents", label = "Class reagents, poisons", on = false },
-  { key = "ammo", label = "Arrows and bullets", on = false },
-  { key = "quest", label = "Quest items", on = false },
-  { key = "junk", label = "Junk (gray items)", on = false },
-  { key = "other", label = "Everything else", on = true },
+  { key = "magescrolls", label = "Mage scrolls", on = true, icon = "INV_Scroll_05" },
+  { key = "writs", label = "Writs", on = true, icon = "INV_Scroll_02" },
+  { key = "recipes", label = "Recipes", on = true, icon = "INV_Scroll_03" },
+  { key = "gems", label = "Gems", on = true, icon = "INV_Misc_Gem_01" },
+  { key = "bags", label = "Bags", on = true, icon = "INV_Misc_Bag_10" },
+  { key = "crates", label = "Crates and lockboxes", on = true, icon = "INV_Box_01" },
+  { key = "food", label = "Food and drink", on = false, icon = "INV_Drink_07" },
+  { key = "potions", label = "Potions and flasks", on = false, icon = "INV_Potion_51" },
+  { key = "consumables", label = "Other consumables", on = false, icon = "INV_Misc_Bandage_15" },
+  { key = "classreagents", label = "Class reagents, poisons", on = false, icon = "INV_Misc_Ankh" },
+  { key = "ammo", label = "Arrows and bullets", on = false, icon = "INV_Ammo_Arrow_02" },
+  { key = "other", label = "Everything else", on = true, icon = "INV_Misc_QuestionMark" },
 }
+local NEVER_SENT = { tools = "profession tool", quest = "quest item", junk = "junk" }
 
 do
   -- Trade goods (item class 7) by subclass. The English subtype names are a fallback
@@ -964,10 +964,30 @@ do
     { label = "Enchanting", sub = 12, names = { Enchanting = true }, icon = "Trade_Engraving" },
     { label = "Cooking", sub = 8, names = { Cooking = true, Meat = true }, icon = "INV_Misc_Food_15" },
     { label = "Other trade goods", other = true, icon = "INV_Misc_Gear_01" },
-    -- Anything at all that isn't soulbound (gear, potions, junk, trade goods ...).
-    { label = "unbound items", tip = "Attach everything that isn't soulbound", tip2 = "Right-click: choose what's included", all = true, icon = "INV_Misc_Bag_08", fixedIcon = true },
   }
-  local OTHER, ALL = CATS[#CATS - 1], CATS[#CATS]
+  local OTHER = CATS[#CATS]
+  for _, c in ipairs(CATS) do c.trade = true end
+  -- One button per unbound category (except Trade goods, which the buttons above cover).
+  local KINDCAT = {}
+  for _, k in ipairs(UNBOUND_KINDS) do
+    if k.key ~= "trade" then
+      local c = { label = k.label, kind = k.key, icon = k.icon }
+      CATS[#CATS + 1] = c
+      KINDCAT[k.key] = c
+    end
+  end
+  -- Everything ticked in Options that isn't soulbound.
+  local ALL = { label = "unbound items", tip = "Attach everything unbound that's ticked in Options",
+    tip2 = "Right-click: choose the categories", all = true, icon = "INV_Misc_Bag_08", fixedIcon = true }
+  CATS[#CATS + 1] = ALL
+
+  -- Shown when ticked in Options (trade goods buttons follow the Trade goods tick).
+  local function Ticked(c)
+    local inc = DB.opt.unbound
+    if c.all then return true end
+    if c.trade then return inc.trade end
+    return inc[c.kind]
+  end
   local GetInfo = C_Container and C_Container.GetContainerItemInfo or GetContainerItemInfo
   local NumSlots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
   local Pickup = C_Container and C_Container.PickupContainerItem or PickupContainerItem
@@ -1080,9 +1100,15 @@ do
           end
           local inc = DB.opt.unbound
           local okK, kind = pcall(KindOf, link, itemID, quality, loot)
-          if okK and inc and inc[kind] then
+          if okK and inc and inc[kind] and not NEVER_SENT[kind] then
             local t = stacks[ALL]
             t[#t + 1] = { bag, slot, locked }
+            local kc = KINDCAT[kind]
+            if kc then
+              t = stacks[kc]
+              t[#t + 1] = { bag, slot, locked }
+              icons[kc] = icons[kc] or tex
+            end
           end
         end
       end
@@ -1153,8 +1179,67 @@ do
     j.pending = true
   end)
 
+  -- Which buttons each item in the letter belongs to: inLetter[cat] = { slot, ... }
+  local function LetterContents()
+    local inLetter = {}
+    for _, c in ipairs(CATS) do inLetter[c] = {} end
+    local inc = DB.opt.unbound
+    for i = 1, MAXSEND do
+      local link = GetSendMailItemLink and GetSendMailItemLink(i)
+      if type(link) == "string" and not Secret(link) then
+        local c = CatOf(link)
+        if c then local t = inLetter[c]; t[#t + 1] = i end
+        local id = tonumber(link:match("item:(%d+)"))
+        local quality
+        if GetItemInfo then
+          local ok, _, _, q = pcall(GetItemInfo, link)
+          if ok then quality = Plain(q) end
+        end
+        local okK, kind = pcall(KindOf, link, id, quality, false)
+        if okK and not NEVER_SENT[kind] then
+          if KINDCAT[kind] then local t = inLetter[KINDCAT[kind]]; t[#t + 1] = i end
+          if inc[kind] then local t = inLetter[ALL]; t[#t + 1] = i end
+        end
+      end
+    end
+    return inLetter
+  end
+
+  -- Take one category back out of the letter, one item per step (back to the bag slot it came from).
+  local rjob
+  local remover = CreateFrame("Frame")
+  remover:Hide()
+  remover:SetScript("OnUpdate", function(self, elapsed)
+    self.t = (self.t or 0) + elapsed
+    if self.t < 0.1 then return end
+    self.t = 0
+    local j = rjob
+    if not j or not (SendMailFrame and SendMailFrame:IsShown()) then rjob = nil; self:Hide(); return UpdateAttach() end
+    local slots = LetterContents()[j.cat]
+    local slot = slots[1]
+    if not slot or j.steps > MAXSEND then
+      rjob = nil
+      self:Hide()
+      if j.done > 0 then Print("Took " .. Stacks(j.done) .. " of " .. j.cat.label .. " out of the letter.") end
+      return UpdateAttach()
+    end
+    j.steps = j.steps + 1
+    ClickSendMailItemButton(slot, true) -- true: back to your bags
+    if CursorHasItem() then ClearCursor() end -- clients that pick it up instead: drop it back in its bag slot
+    if not GetSendMailItem(slot) then j.done = j.done + 1 end
+  end)
+
+  local function Remove(c)
+    if job or rjob then return end
+    if InCombatLockdown and InCombatLockdown() then Print("Can't change attachments in combat."); return end
+    if CursorHasItem() then Print("Put down the item on your cursor first."); return end
+    rjob = { cat = c, done = 0, steps = 0 }
+    remover.t = 1
+    remover:Show()
+  end
+
   local function Attach(c)
-    if job then return end
+    if job or rjob then return end
     if not (SendMailFrame and SendMailFrame:IsShown()) then return end
     if InCombatLockdown and InCombatLockdown() then Print("Can't attach items in combat."); return end
     if CursorHasItem() then Print("Put down the item on your cursor first."); return end
@@ -1168,7 +1253,7 @@ do
     runner:Show()
   end
 
-  local SIZE, GAP = 26, 2
+  local SIZE, GAP, PERROW = 26, 2, 8
   local strip = CreateFrame("Frame", "NezzurMailAttach", panel, TEMPLATE)
   strip:SetSize(W, SIZE + 12)
   strip:SetPoint("BOTTOMLEFT", panel, "TOPLEFT", 0, 2)
@@ -1189,58 +1274,99 @@ do
   label.text:SetJustifyH("LEFT")
   label:Hide()
 
+  local function ShowLabel(b)
+    local c = b.cat
+    local text
+    if b.inLetter > 0 then
+      text = ("Take the %s out of this letter\n|cffaaaaaa%s attached|r"):format(c.label, Stacks(b.inLetter))
+    elseif b.n > 0 then
+      text = ("%s\n|cffaaaaaa%s in your bags, up to %d items per letter|r")
+        :format(c.tip or ("Attach all " .. c.label), Stacks(b.n), MAXSEND)
+    else
+      text = "|cffaaaaaaNo " .. c.label .. " in your bags|r"
+    end
+    if c.tip2 then text = text .. "\n|cffaaaaaa" .. c.tip2 .. "|r" end
+    label.text:SetText(text)
+    label:SetSize(label.text:GetStringWidth() + 16, label.text:GetStringHeight() + 12)
+    label:ClearAllPoints()
+    label:SetPoint("BOTTOMLEFT", b, "TOPLEFT", 0, 4)
+    label:Show()
+  end
+
   local buttons = {}
-  local x0 = floor((W - (#CATS * SIZE + (#CATS - 1) * GAP)) / 2)
   for i, c in ipairs(CATS) do
     local b = CreateFrame("Button", nil, strip)
     b:SetSize(SIZE, SIZE)
-    b:SetPoint("LEFT", x0 + (i - 1) * (SIZE + GAP), 0)
     b.icon = b:CreateTexture(nil, "ARTWORK")
     b.icon:SetAllPoints()
     b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    -- Gold border while some of this category is in the letter.
+    b.glow = b:CreateTexture(nil, "OVERLAY")
+    b.glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+    b.glow:SetBlendMode("ADD")
+    b.glow:SetVertexColor(1, 0.82, 0.2)
+    b.glow:SetPoint("CENTER")
+    b.glow:SetSize(SIZE * 1.8, SIZE * 1.8)
+    b.glow:Hide()
     b.count = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
     b.count:SetPoint("BOTTOMRIGHT", -1, 1)
-    b.cat, b.n = c, 0
-    if c.all then b:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+    b.letter = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+    b.letter:SetPoint("TOPLEFT", 1, -1)
+    b.letter:SetTextColor(1, 0.82, 0.2)
+    b.cat, b.n, b.inLetter = c, 0, 0
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     b:SetScript("OnClick", function(_, btn)
       if btn == "RightButton" then
-        if OpenOptions then OpenOptions() end
+        if OpenOptions then OpenOptions("Attaching") end
+      elseif b.inLetter > 0 then
+        Remove(c)
       else
         Attach(c)
       end
     end)
-    b:SetScript("OnEnter", function(self)
-      local text
-      if self.n > 0 then
-        text = ("%s\n|cffaaaaaa%s in your bags, up to %d items per letter|r")
-          :format(c.tip or ("Attach all " .. c.label), Stacks(self.n), MAXSEND)
-      else
-        text = "|cffaaaaaaNo " .. c.label .. " in your bags|r"
-      end
-      if c.tip2 then text = text .. "\n|cffaaaaaa" .. c.tip2 .. "|r" end
-      label.text:SetText(text)
-      label:SetSize(label.text:GetStringWidth() + 16, label.text:GetStringHeight() + 12)
-      label:ClearAllPoints()
-      label:SetPoint("BOTTOMLEFT", self, "TOPLEFT", 0, 4)
-      label:Show()
-    end)
+    b:SetScript("OnEnter", function() ShowLabel(b) end)
     b:SetScript("OnLeave", function() label:Hide() end)
     buttons[i] = b
   end
 
-  -- Refresh icons and stack counts (on panel show and whenever your bags change).
+  -- Lay out the ticked buttons in rows of PERROW; the strip grows or shrinks to fit.
+  local function Layout()
+    local shown = {}
+    for _, b in ipairs(buttons) do
+      if Ticked(b.cat) then shown[#shown + 1] = b else b:Hide() end
+    end
+    local rows = max(1, math.ceil(#shown / PERROW))
+    strip:SetHeight(rows * (SIZE + GAP) - GAP + 12)
+    for i, b in ipairs(shown) do
+      local row, col = floor((i - 1) / PERROW), (i - 1) % PERROW
+      local inRow = min(PERROW, #shown - row * PERROW)
+      local x0 = floor((W - (inRow * SIZE + (inRow - 1) * GAP)) / 2)
+      b:ClearAllPoints()
+      b:SetPoint("TOPLEFT", x0 + col * (SIZE + GAP), -6 - row * (SIZE + GAP))
+      b:Show()
+    end
+  end
+
+  -- Refresh the layout, icons, stack counts and what's in the letter
+  -- (on panel show, whenever your bags or the letter change, and when Options change).
   UpdateAttach = function()
     if not strip:IsVisible() then return end
+    Layout()
     local stacks, icons = ScanBags()
+    local inLetter = LetterContents()
     for _, b in ipairs(buttons) do
       local n = 0
       for _, st in ipairs(stacks[b.cat]) do if not st[3] then n = n + 1 end end -- locked = already attached
-      b.n = n
+      b.n, b.inLetter = n, #inLetter[b.cat]
       b.icon:SetTexture((not b.cat.fixedIcon and icons[b.cat]) or ("Interface\\Icons\\" .. b.cat.icon))
-      b.icon:SetDesaturated(n == 0)
-      b.icon:SetAlpha(n == 0 and 0.45 or 1)
+      local active = n > 0 or b.inLetter > 0
+      b.icon:SetDesaturated(not active)
+      b.icon:SetAlpha(active and 1 or 0.45)
       b.count:SetText(n > 0 and n or "")
+      b.letter:SetText(b.inLetter > 0 and b.inLetter or "")
+      b.glow:SetShown(b.inLetter > 0)
+      if b:IsMouseOver() and label:IsShown() then ShowLabel(b) end
     end
   end
   panel:HookScript("OnShow", function() UpdateAttach() end)
@@ -1291,10 +1417,14 @@ do
     print("   Trade goods button: " .. (c and c.label or "none"))
     local okK, kind = pcall(KindOf, link, sample and sample.id or qid, sample and sample.quality, sample and sample.loot)
     if okK then
-      local label = kind
-      for _, k in ipairs(UNBOUND_KINDS) do if k.key == kind then label = k.label end end
-      print(("   Unbound items button: \"%s\" (%s in Options)"):format(label,
-        DB.opt.unbound[kind] and "included" or "|cffff6060left out|r"))
+      if NEVER_SENT[kind] then
+        print("   Never attached: it's a " .. NEVER_SENT[kind] .. ".")
+      else
+        local label = kind
+        for _, k in ipairs(UNBOUND_KINDS) do if k.key == kind then label = k.label end end
+        print(("   Category: \"%s\" (%s in Options)"):format(label,
+          DB.opt.unbound[kind] and "ticked" or "|cffff6060not ticked|r"))
+      end
     end
   end
 end
@@ -1919,6 +2049,7 @@ function handlers.ADDON_LOADED(name)
     if DB.opt[k] == nil then DB.opt[k] = v end
   end
   DB.opt.unbound = DB.opt.unbound or {}
+  DB.opt.unbound.tools, DB.opt.unbound.quest, DB.opt.unbound.junk = nil, nil, nil -- never attached now
   for _, k in ipairs(UNBOUND_KINDS) do
     if DB.opt.unbound[k.key] == nil then DB.opt.unbound[k.key] = k.on end
   end
@@ -2052,6 +2183,10 @@ end
 function handlers.AUCTION_HOUSE_SHOW()
   ah = { money = GetMoney(), spent = 0, back = 0 }
   LearnBags()
+end
+
+function handlers.MAIL_SEND_INFO_UPDATE()
+  if UpdateAttach then UpdateAttach() end -- attachments changed: refresh the highlights
 end
 
 function handlers.BAG_UPDATE_DELAYED()
@@ -2349,7 +2484,7 @@ end)
   end)
   CheckRow("Include items in my reagent bag",
     function() return DB.opt.reagentBag end, function(v) DB.opt.reagentBag = v end)
-  Section("\"Unbound items\" button includes")
+  Section("Buttons above the panel (and the \"unbound items\" button)")
   for i, k in ipairs(UNBOUND_KINDS) do
     CheckRow(k.label, function() return DB.opt.unbound[k.key] end,
       function(v) DB.opt.unbound[k.key] = v end, (i - 1) % 2 + 1)
@@ -2408,8 +2543,11 @@ end)
     for _, c in ipairs(controls) do c.update() end
   end
 
-  OpenOptions = function()
-    if f:IsShown() then f:Hide(); return end
+  OpenOptions = function(title)
+    if title then -- open on a page by title (e.g. "Attaching" from the attach buttons)
+      for i, pg in ipairs(pages) do if pg.title == title then current = i end end
+      if f:IsShown() then ShowPage(current); OptionsRefresh(); return end
+    elseif f:IsShown() then f:Hide(); return end
     f:Show()
     OptionsRefresh()
   end
