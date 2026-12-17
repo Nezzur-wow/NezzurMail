@@ -964,12 +964,15 @@ do
     { label = "Leather", sub = 6, names = { Leather = true }, icon = "INV_Misc_LeatherScrap_03",
       itemNames = { "Leather", " Hide$", " Scales?$" } },
     { label = "Metal & Stone", sub = 7, names = { ["Metal & Stone"] = true }, icon = "Trade_Mining",
-      itemNames = { " Ore$", " Bar$", " Stone$", "^Elemental Flux$" } },
+      itemNames = { " Ore$", " Bar$", "^Rough Stone$", "^Coarse Stone$", "^Heavy Stone$", "^Solid Stone$",
+        "^Dense Stone$", "^Elemental Flux$" } },
     { label = "Herbs", sub = 9, names = { Herb = true, Herbs = true }, icon = "Trade_Herbalism" },
     { label = "Enchanting", sub = 12, names = { Enchanting = true }, icon = "Trade_Engraving",
-      itemNames = { " Dust$", " Essence$", " Shard$", "^Nexus Crystal$" } },
+      itemNames = { " Dust$", " Essence$", "[^d] Shard$", "^Nexus Crystal$" } }, -- not "Blood Shard"
     { label = "Cooking", sub = 8, names = { Cooking = true, Meat = true }, icon = "INV_Misc_Food_15",
-      itemNames = { "Meat$", " Flank$", " Haunch$", " Ribs$", " Egg$", "^Chunk of ", " Steak$", "Venison" } },
+      itemNames = { "Meat$", " Flank$", " Haunch$", " Ribs?$", " Egg$", "^Chunk of ", " Steak$", "Venison",
+        " Wing$", "Tenderloin", " Liver$", " Snout$", " Flesh$", " Spider Leg$", "Lizard Tail$", "Intestines$",
+        "Spices$", "^Deviate Fish$", "Murloc Fin$", "Crawler Claw$" } },
     { label = "Other trade goods", other = true, icon = "INV_Misc_Gear_01" },
   }
   local OTHER = CATS[#CATS]
@@ -1024,9 +1027,11 @@ do
     for _, c in ipairs(CATS) do
       if c.sub and (subID == c.sub or (subType and c.names[subType])) then return c end
     end
-    -- No telling subclass: go by the item's name.
+    -- Only the generic "Trade Goods" subclass (as the original game filed most of them) goes by the
+    -- item's name. A real subclass such as "Other" or "Parts" is trusted, and "Waylaid Supplies: …"
+    -- style names (packages of something) never match.
     local name = link:match("%[(.-)%]")
-    if name then
+    if name and (subID == 0 or subID == nil) and not name:find(":") then
       for _, c in ipairs(CATS) do
         if c.itemNames then for _, pat in ipairs(c.itemNames) do if name:find(pat) then return c end end end
       end
@@ -1040,7 +1045,7 @@ do
     5956, 7005, 12709, 19901, 6219, 10498, 4471, 5060, 9149, -- hammer, skinning knives, spanners, tinder, thieves' tools, stone
     6218, 6339, 11130, 11145, 16207, -- enchanting rods
     6256, 6365, 6366, 6367, 12225, 19022, 19970 }) do TOOL_IDS[id] = true end -- fishing poles
-  local TOOL_NAMES = { "Mining Pick", " Pick$", "Blacksmith Hammer", "Skinning Knife", "Spanner",
+  local TOOL_NAMES = { "Mining Pick", "Blacksmith Hammer", "Skinning Knife", "Spanner",
     "^Runed .+ Rod$", "Fishing Pole", "Flint and Tinder", "Thieves' Tools" }
   -- Class reagents (ankhs, powders, candles, runes, seeds, shards ...) by item ID; any other
   -- item of the Reagent class counts too, and rogue poisons by name.
@@ -1067,7 +1072,7 @@ do
       local ok, _, t, st, _, _, cid, sid = pcall(GetItemInfoInstant, link)
       if ok then itemType, subType, classID, subID = Plain(t), Plain(st), Plain(cid), Plain(sid) end
     end
-    if TOOL_IDS[itemID] or Matches(name, TOOL_NAMES) then return "tools" end
+    if TOOL_IDS[itemID] or (classID ~= 9 and Matches(name, TOOL_NAMES)) then return "tools" end -- not "Plans: … Hammer"
     if IsHerb(link, subType) then return "trade" end -- herbs follow the Trade goods tick
     -- Forever's undeciphered mage scrolls: "Scroll: KWYJIBO" (the gibberish is in capitals;
     -- ordinary scrolls are "Scroll of ..."). Season of Discovery also used "Spell Notes: ...".
@@ -1084,7 +1089,9 @@ do
     if quality == 0 then return "junk" end
     if classID == 12 or itemType == "Quest" then return "quest" end
     local gear = classID == 2 or classID == 4
-    if hasLoot or (not gear and Matches(name, CRATE_NAMES)) then return "crates" end
+    if hasLoot or (not gear and classID ~= 9 and not (name and name:find("Key")) and Matches(name, CRATE_NAMES)) then
+      return "crates" -- not recipes ("Plans: … Chest") or keys ("… Coffer Key")
+    end
     if gear then return "gear" end
     if classID == 9 then return "recipes" end
     if classID == 3 then return "gems" end
@@ -1092,14 +1099,8 @@ do
     if classID == 7 then return "trade" end
     if classID == 0 then
       if subID == 5 or subType == "Food & Drink" then return "food" end
-      if subID == 1 or subID == 2 or subID == 3 or subType == "Potion" or subType == "Elixir" or subType == "Flask" then
-        return "potions"
-      end
-      -- Clients that file every consumable as plain "Consumable" (as the original game did):
-      -- potions by name, food and drink by the effect they give.
-      if name and (name:find("Potion") or name:find("Elixir") or name:find("Flask") or name:find("Draught")) then
-        return "potions"
-      end
+      -- Food and drink by the effect they give, first: Forever files some ales, raw fish and
+      -- rations alongside the potions, or as plain "Consumable".
       local GetSpell = (C_Item and C_Item.GetItemSpell) or GetItemSpell
       if GetSpell then
         local okS, spell = pcall(GetSpell, link)
@@ -1108,6 +1109,12 @@ do
           return "food"
         end
       end
+      local potionName = name and (name:find("Potion") or name:find("Elixir") or name:find("Flask")
+        or name:find("Draught") or name:find("Remedy") or name:find("Tonic"))
+      if subID == 1 or subID == 2 or subType == "Potion" or subType == "Elixir" then return "potions" end
+      -- Forever files ales, rum, fish, tea and mana gems in the flask subclass too: there, and for
+      -- plain "Consumable" (as the original game filed everything), only potion-like names count.
+      if potionName then return "potions" end
       return "consumables"
     end
     return "other"
@@ -1701,6 +1708,13 @@ do
 
   -- /nezzmail item <item>: how the attach buttons see an item (for items that don't show up).
   -- Kept on the panel table: the main chunk has no room for another local.
+  -- Which button an item lands on (for the offline tests: they run every known item through it).
+  panel.Classify = function(link, itemID, quality)
+    local c = CatOf(link)
+    local ok, kind = pcall(KindOf, link, itemID, quality, false)
+    return c and c.label or nil, ok and kind or nil
+  end
+
   panel.ItemReport = function(query)
     local qname = (query:match("%[(.-)%]") or query):lower()
     local qid = tonumber(query:match("item:(%d+)"))
