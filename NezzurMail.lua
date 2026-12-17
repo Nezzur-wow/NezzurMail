@@ -994,11 +994,25 @@ do
 
   local function Plain(v) if v ~= nil and not Secret(v) then return v end end
 
+  -- Herbs by item ID, so they're found whatever class or subclass Forever files them under
+  -- (some clients list herbs as plain "Trade Goods" or under Miscellaneous).
+  local HERB_IDS = {}
+  for _, id in ipairs({ 765, 785, 2447, 2449, 2450, 2452, 2453, 3355, 3356, 3357, 3358, 3369,
+    3818, 3819, 3820, 3821, 4625, 8153, 8831, 8836, 8838, 8839, 8845, 8846, 13463, 13464,
+    13465, 13466, 13467, 13468, 19726 }) do HERB_IDS[id] = true end
+  local HERBS
+  for _, c in ipairs(CATS) do if c.label == "Herbs" then HERBS = c end end
+  local function IsHerb(link, subType)
+    local id = tonumber(link:match("item:(%d+)"))
+    return (id and HERB_IDS[id]) or (type(subType) == "string" and subType:find("Herb") ~= nil)
+  end
+
   local function CatOf(link)
     if type(link) ~= "string" or not GetItemInfoInstant then return end
     local ok, _, itemType, subType, _, _, classID, subID = pcall(GetItemInfoInstant, link)
     if not ok then return end
     itemType, subType, classID, subID = Plain(itemType), Plain(subType), Plain(classID), Plain(subID)
+    if IsHerb(link, subType) then return HERBS end
     if classID ~= 7 and itemType ~= "Trade Goods" and itemType ~= "Tradeskill" then return end
     for _, c in ipairs(CATS) do
       if c.sub and (subID == c.sub or (subType and c.names[subType])) then return c end
@@ -1040,6 +1054,7 @@ do
       if ok then itemType, subType, classID, subID = Plain(t), Plain(st), Plain(cid), Plain(sid) end
     end
     if TOOL_IDS[itemID] or Matches(name, TOOL_NAMES) then return "tools" end
+    if IsHerb(link, subType) then return "trade" end -- herbs follow the Trade goods tick
     -- Forever's undeciphered mage scrolls: "Scroll: KWYJIBO" (the gibberish is in capitals;
     -- ordinary scrolls are "Scroll of ..."). Season of Discovery also used "Spell Notes: ...".
     if name and (name:find("^Scroll: [^%l]+$") or name:find("^Spell Notes: [^%l]+$")) then return "magescrolls" end
