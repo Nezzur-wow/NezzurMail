@@ -957,12 +957,19 @@ do
   -- Trade goods (item class 7) by subclass. The English subtype names are a fallback
   -- in case Forever numbers the subclasses differently.
   local CATS = {
-    { label = "Cloth", sub = 5, names = { Cloth = true }, icon = "Trade_Tailoring" },
-    { label = "Leather", sub = 6, names = { Leather = true }, icon = "INV_Misc_LeatherScrap_03" },
-    { label = "Metal & Stone", sub = 7, names = { ["Metal & Stone"] = true }, icon = "Trade_Mining" },
+    -- itemNames: for clients that file every trade good as plain "Trade Goods" (as the original
+    -- game did), the item's own name decides.
+    { label = "Cloth", sub = 5, names = { Cloth = true }, icon = "Trade_Tailoring",
+      itemNames = { "[Cc]loth$", "^Bolt of " } },
+    { label = "Leather", sub = 6, names = { Leather = true }, icon = "INV_Misc_LeatherScrap_03",
+      itemNames = { "Leather", " Hide$", " Scales?$" } },
+    { label = "Metal & Stone", sub = 7, names = { ["Metal & Stone"] = true }, icon = "Trade_Mining",
+      itemNames = { " Ore$", " Bar$", " Stone$", "^Elemental Flux$" } },
     { label = "Herbs", sub = 9, names = { Herb = true, Herbs = true }, icon = "Trade_Herbalism" },
-    { label = "Enchanting", sub = 12, names = { Enchanting = true }, icon = "Trade_Engraving" },
-    { label = "Cooking", sub = 8, names = { Cooking = true, Meat = true }, icon = "INV_Misc_Food_15" },
+    { label = "Enchanting", sub = 12, names = { Enchanting = true }, icon = "Trade_Engraving",
+      itemNames = { " Dust$", " Essence$", " Shard$", "^Nexus Crystal$" } },
+    { label = "Cooking", sub = 8, names = { Cooking = true, Meat = true }, icon = "INV_Misc_Food_15",
+      itemNames = { "Meat$", " Flank$", " Haunch$", " Ribs$", " Egg$", "^Chunk of ", " Steak$", "Venison" } },
     { label = "Other trade goods", other = true, icon = "INV_Misc_Gear_01" },
   }
   local OTHER = CATS[#CATS]
@@ -1016,6 +1023,13 @@ do
     if classID ~= 7 and itemType ~= "Trade Goods" and itemType ~= "Tradeskill" then return end
     for _, c in ipairs(CATS) do
       if c.sub and (subID == c.sub or (subType and c.names[subType])) then return c end
+    end
+    -- No telling subclass: go by the item's name.
+    local name = link:match("%[(.-)%]")
+    if name then
+      for _, c in ipairs(CATS) do
+        if c.itemNames then for _, pat in ipairs(c.itemNames) do if name:find(pat) then return c end end end
+      end
     end
     return OTHER
   end
@@ -1074,12 +1088,25 @@ do
     if gear then return "gear" end
     if classID == 9 then return "recipes" end
     if classID == 3 then return "gems" end
-    if classID == 1 then return "bags" end
+    if classID == 1 or classID == 11 then return "bags" end -- 11: quivers and ammo pouches
     if classID == 7 then return "trade" end
     if classID == 0 then
       if subID == 5 or subType == "Food & Drink" then return "food" end
       if subID == 1 or subID == 2 or subID == 3 or subType == "Potion" or subType == "Elixir" or subType == "Flask" then
         return "potions"
+      end
+      -- Clients that file every consumable as plain "Consumable" (as the original game did):
+      -- potions by name, food and drink by the effect they give.
+      if name and (name:find("Potion") or name:find("Elixir") or name:find("Flask") or name:find("Draught")) then
+        return "potions"
+      end
+      local GetSpell = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+      if GetSpell then
+        local okS, spell = pcall(GetSpell, link)
+        spell = okS and Plain(spell)
+        if type(spell) == "string" and (spell == "Food" or spell == "Drink" or spell:find("Refreshment") or spell == "Food & Drink") then
+          return "food"
+        end
       end
       return "consumables"
     end
@@ -1705,8 +1732,11 @@ do
       local ok, _, t, st, _, _, cid, sid = pcall(GetItemInfoInstant, link)
       if ok then itemType, subType, classID, subID = Plain(t), Plain(st), Plain(cid), Plain(sid) end
     end
-    Print(("%s: %s / %s (class %s, subclass %s)."):format(link, tostring(itemType), tostring(subType),
-      tostring(classID), tostring(subID)))
+    local spell
+    local GetSpell = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+    if GetSpell then local okS, sp = pcall(GetSpell, link); spell = okS and Plain(sp) or nil end
+    Print(("%s: %s / %s (class %s, subclass %s)%s."):format(link, tostring(itemType), tostring(subType),
+      tostring(classID), tostring(subID), type(spell) == "string" and (", use: " .. spell) or ""))
     if found == 0 then
       print("   Not in your bags right now (counts only items in your bags).")
     else
