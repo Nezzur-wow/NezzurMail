@@ -1,5 +1,12 @@
 # Nezzur's Mail
 
+## 1.2.1
+
+- **Items now land on the right category button.** Forever files many items the way the original game did (potions, food and bandages as plain "Consumable"; cloth, leather, ore and enchanting materials as plain "Trade Goods"), so buttons like Herbs, Cloth or Potions could stay empty. Items are now also recognized by name, by their Food/Drink effect, and herbs by item ID. Checked against all 24,144 Forever items.
+- Metal & Stone no longer takes sharpening or grinding stones; Cooking also takes wings, ribs, livers, snouts, flesh, spider legs and spices; ales, rum and fish no longer count as potions.
+- Recipes are never treated as profession tools or crates (so "Plans: ... Hammer" can be sent again), keys are never crates, and quivers and ammo pouches count as bags.
+- `/nezzmail item` also shows an item's use effect.
+
 ## 1.2.0
 
 - **A button for every item category.** The strip above the panel now has a button for each category you tick under Options (BoE gear, mage scrolls, writs, recipes, gems, bags, crates, food, potions, consumables, class reagents, ammo, everything else, plus the trade goods buttons). Only categories you have are shown (or tick "Always show ALL category filter buttons"). "Everything unbound" is always the first button, rows fill from the bottom left, and the strip is only as big as its buttons.
